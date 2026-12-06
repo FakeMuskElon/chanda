@@ -14,17 +14,10 @@
 #include <cmath>
 
 namespace {
-constexpr qreal width = 128;
-constexpr qreal height = 152;
+constexpr qreal drawingWidth = 128;
+constexpr qreal drawingHeight = 152;
 
-void drawClip(QPainter &p, const QRectF &bounds, qreal time, bool busy, qreal bounce, QPointF look) {
-    p.save();
-    p.setRenderHint(QPainter::Antialiasing);
-    p.translate(bounds.topLeft());
-    const auto scale = qMin(bounds.width() / width, bounds.height() / height);
-    p.translate((bounds.width() - width * scale) / 2, (bounds.height() - height * scale) / 2);
-    p.scale(scale, scale);
-
+void drawShadow(QPainter &p) {
     QRadialGradient shadow(QPointF(63, 139), 29);
     shadow.setColorAt(0, QColor(22, 30, 45, 93));
     shadow.setColorAt(1, Qt::transparent);
@@ -37,10 +30,9 @@ void drawClip(QPainter &p, const QRectF &bounds, qreal time, bool busy, qreal bo
     p.drawEllipse(QPointF(63, 139), 29, 29);
     p.restore();
 
-    p.translate(64, 118);
-    p.rotate(busy ? -7 + 4 * std::sin(time * 4.5) : 1.8 * std::sin(time * 2.5));
-    p.translate(-64, -118 - bounce - (1 + std::sin(time * 2.5)));
+}
 
+void drawClip(QPainter &p) {
     QPainterPath wire(QPointF(72, 113));
     wire.lineTo(91, 47);
     wire.cubicTo(98, 25, 82, 13, 65, 16);
@@ -71,13 +63,52 @@ void drawClip(QPainter &p, const QRectF &bounds, qreal time, bool busy, qreal bo
     p.restore();
     p.setPen(QPen(QColor("#ffb878"), 3.2, Qt::SolidLine, Qt::RoundCap));
     p.drawLine(QPointF(45, 124), QPointF(53, 126));
+}
 
+void drawProfessor(QPainter &p) {
+    p.setPen(QPen(QColor("#343742"), 2));
+    p.setBrush(QColor("#6b826e"));
+    p.drawRoundedRect(QRectF(25, 99, 78, 35), 16, 16);
+    p.setBrush(QColor("#eee6d4"));
+    p.drawPolygon(QPolygonF{{47, 105}, {80, 105}, {63, 130}});
+    p.setBrush(QColor("#ac5b60"));
+    p.drawPolygon(QPolygonF{{55, 111}, {64, 114}, {74, 109}, {74, 121}, {64, 117}, {55, 122}});
+
+    QPainterPath hair(QPointF(33, 72));
+    hair.cubicTo(16, 65, 26, 57, 14, 53);
+    hair.cubicTo(26, 51, 15, 44, 13, 36);
+    hair.cubicTo(29, 42, 27, 29, 21, 21);
+    hair.cubicTo(38, 29, 33, 14, 44, 14);
+    hair.cubicTo(51, 23, 58, 9, 64, 13);
+    hair.cubicTo(72, 20, 84, 10, 89, 15);
+    hair.cubicTo(90, 26, 102, 22, 111, 21);
+    hair.cubicTo(103, 30, 104, 35, 116, 35);
+    hair.cubicTo(113, 42, 107, 47, 117, 54);
+    hair.cubicTo(102, 57, 113, 68, 96, 76);
+    hair.closeSubpath();
+    p.setBrush(QColor("#e9e9eb"));
+    p.drawPath(hair);
+    p.setBrush(QColor("#ce906c"));
+    p.drawEllipse(QRectF(34, 31, 59, 79));
+    p.setPen(QPen(QColor("#775447"), 1.4));
+    p.drawLine(QPointF(57, 41), QPointF(70, 40));
+    p.drawEllipse(QRectF(58, 70, 14, 11));
+    QPainterPath moustache(QPointF(64, 84));
+    moustache.cubicTo(53, 77, 45, 97, 40, 89);
+    moustache.cubicTo(44, 101, 57, 93, 64, 91);
+    moustache.cubicTo(76, 100, 87, 97, 89, 88);
+    moustache.cubicTo(78, 94, 72, 79, 64, 84);
+    p.setBrush(QColor("#f4efe7"));
+    p.drawPath(moustache);
+}
+
+void drawFace(QPainter &p, qreal time, bool busy, qreal bounce, QPointF look, bool professor) {
     const qreal blinkPhase = std::fmod(time, 4.7);
     const auto openness = blinkPhase < 4.42 ? 1.0 :
         qMax(.11, std::abs(blinkPhase - 4.56) / .14);
     if (busy)
-        look += QPointF(1.7 * std::sin(time * 3.2), -2.7);
-    for (const QPointF eye : {QPointF(52, 57), QPointF(77, 54)}) {
+        look += QPointF(2.5 * std::sin(time * 4.2), -3);
+    for (const QPointF eye : {QPointF(52, professor ? 61 : 57), QPointF(77, professor ? 60 : 54)}) {
         p.save();
         p.translate(eye);
         p.scale(1, openness);
@@ -93,12 +124,13 @@ void drawClip(QPainter &p, const QRectF &bounds, qreal time, bool busy, qreal bo
         p.restore();
     }
 
-    const auto browLift = busy ? 4.0 + 1.7 * std::sin(time * 4) : bounce * .23;
+    p.translate(0, professor ? 7 : 0);
+    const auto browLift = busy ? 4.0 + 3 * std::sin(time * 6) : bounce * .45;
     QPainterPath brows(QPointF(41, 40 - browLift));
     brows.quadTo(47, 30 - browLift, 58, 35 - browLift);
     brows.moveTo(68, 34 - browLift);
     brows.quadTo(77, 27 - browLift, 85, 34 - browLift);
-    p.setPen(QPen(QColor("#4b3442"), 4, Qt::SolidLine, Qt::RoundCap));
+    p.setPen(QPen(professor ? QColor("#f2eee7") : QColor("#4b3442"), 4, Qt::SolidLine, Qt::RoundCap));
     p.setBrush(Qt::NoBrush);
     p.drawPath(brows);
 
@@ -110,20 +142,19 @@ void drawClip(QPainter &p, const QRectF &bounds, qreal time, bool busy, qreal bo
             p.drawEllipse(QPointF(99 + i * 7, 23 - i * 2), 2 + strength, 2 + strength);
         }
     }
-    p.restore();
 }
 } // namespace
 
 AssistantMascot::AssistantMascot()
     : QWidget(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint) {
     setObjectName("assistantMascot");
-    setWindowTitle("Скрепка");
-    setAccessibleName("Скрепка. Открыть чат помощника");
+    setProfessor(false);
     setToolTip("Щёлкните, чтобы открыть чат. Перетащите, чтобы переместить.");
     setAttribute(Qt::WA_TranslucentBackground);
     setAttribute(Qt::WA_ShowWithoutActivating);
     setAttribute(Qt::WA_QuitOnClose, false);
     setFocusPolicy(Qt::StrongFocus);
+    setMouseTracking(true);
     setCursor(Qt::OpenHandCursor);
     setFixedSize(134, 158);
     clock.start();
@@ -131,8 +162,18 @@ AssistantMascot::AssistantMascot()
     connect(&animation, &QTimer::timeout, this, QOverload<>::of(&QWidget::update));
 }
 
-void AssistantMascot::drawPortrait(QPainter &painter, const QRectF &bounds) {
-    drawClip(painter, bounds, 0, false, 0, {});
+void AssistantMascot::setProfessor(bool selected) {
+    professor = selected;
+    setWindowTitle(professor ? "Эйнштейн" : "Скрепка");
+    setAccessibleName(windowTitle() + ". Открыть чат помощника");
+    react();
+}
+
+void AssistantMascot::react() {
+    if (clock.isValid() && clock.elapsed() - reactedAt >= 180) {
+        reactedAt = clock.elapsed();
+        update();
+    }
 }
 
 void AssistantMascot::showNear(const QWidget *anchor) {
@@ -158,32 +199,51 @@ void AssistantMascot::restorePosition(const QPoint &position) {
 }
 
 void AssistantMascot::setResponding(bool active) {
-    if (responding && !active)
-        responseEnded = clock.elapsed();
     responding = active;
-    update();
+    react();
 }
 
 void AssistantMascot::paintEvent(QPaintEvent *) {
     QPainter painter(this);
-    const auto time = clock.elapsed();
-    const auto sinceReply = (time - responseEnded) / 650.0;
-    const auto bounce = sinceReply < 1 ? 7 * std::sin(sinceReply * 3.141592653589793) : 0;
+    painter.setCompositionMode(QPainter::CompositionMode_Source);
+    painter.fillRect(rect(), Qt::transparent);
+    painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.scale(width() / drawingWidth, height() / drawingHeight);
+    const qreal time = clock.elapsed() / 1000.0;
+    const auto sinceAction = (clock.elapsed() - reactedAt) / 570.0;
+    const auto bounce = sinceAction < 1 ? 12 * std::sin(sinceAction * 3.141592653589793) : 0;
     QPointF look;
     if (underMouse()) {
         const auto offset = mapFromGlobal(QCursor::pos()) - rect().center();
-        look = QPointF(qBound(-2.0, offset.x() / 25.0, 2.0), qBound(-2.0, offset.y() / 25.0, 2.0));
+        look = QPointF(qBound(-4.0, offset.x() / 10.0, 4.0), qBound(-4.0, offset.y() / 10.0, 4.0));
     }
-    drawClip(painter, QRectF(rect()), time / 1000.0, responding, bounce, look);
+    drawShadow(painter);
+    painter.translate(64, 131);
+    painter.rotate(pressed && dragged ? 13 : responding ? -7 + 7 * std::sin(time * 5) : 5 * std::sin(time * 2.8));
+    painter.translate(-64, -131 - bounce - (2 + 2 * std::sin(time * 2.8)));
+    if (professor)
+        drawProfessor(painter);
+    else
+        drawClip(painter);
+    drawFace(painter, time, responding, bounce, look, professor);
+}
+
+void AssistantMascot::enterEvent(QEnterEvent *event) {
+    react();
+    QWidget::enterEvent(event);
 }
 
 void AssistantMascot::showEvent(QShowEvent *event) {
     animation.start();
+    react();
     QWidget::showEvent(event);
 }
 
 void AssistantMascot::hideEvent(QHideEvent *event) {
     animation.stop();
+    pressed = false;
+    setCursor(Qt::OpenHandCursor);
     QWidget::hideEvent(event);
 }
 
@@ -228,8 +288,10 @@ void AssistantMascot::mouseReleaseEvent(QMouseEvent *event) {
         return;
     pressed = false;
     setCursor(Qt::OpenHandCursor);
-    if (!dragged)
+    if (!dragged) {
+        react();
         emit chatRequested();
+    }
 }
 
 void AssistantMascot::keyPressEvent(QKeyEvent *event) {
@@ -244,10 +306,13 @@ void AssistantMascot::keyPressEvent(QKeyEvent *event) {
 void AssistantMascot::contextMenuEvent(QContextMenuEvent *event) {
     QMenu menu(this);
     auto *open = menu.addAction("Открыть чат");
-    auto *hide = menu.addAction("Скрыть Скрепку");
+    auto *switchCharacter = menu.addAction(professor ? "Выбрать Скрепку" : "Выбрать Эйнштейна");
+    auto *hide = menu.addAction("Скрыть помощника");
     const auto *selected = menu.exec(event->globalPos());
     if (selected == open)
         emit chatRequested();
+    else if (selected == switchCharacter)
+        emit characterRequested(!professor);
     else if (selected == hide)
         emit hideRequested();
 }

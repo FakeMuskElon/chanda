@@ -231,7 +231,6 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
 
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 3, 0, 0);
-    auto *bar = new QHBoxLayout;
     model = new QComboBox(this);
     model->setAccessibleName("Модель");
     model->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -248,21 +247,22 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
     renameButton = new QPushButton("Переименовать", this);
     renameButton->setObjectName("codexRename");
     auto *fresh = new QPushButton("Новый чат", this);
-    bar->addWidget(new QLabel("Модель", this));
-    bar->addWidget(model);
-    bar->addWidget(new QLabel("Усилие", this));
-    bar->addWidget(effort);
-    bar->addWidget(access);
-    bar->addStretch();
-    bar->addWidget(historyButton);
-    bar->addWidget(renameButton);
-    bar->addWidget(fresh);
-    bar->addWidget(connectButton);
-    outer->addLayout(bar);
     if (mode == Mode::Assistant) {
-        historyButton->hide();
-        renameButton->hide();
-        fresh->hide();
+        for (auto *control : QList<QWidget *>{model, effort, access, historyButton, renameButton, fresh})
+            control->hide();
+    } else {
+        auto *bar = new QHBoxLayout;
+        bar->addWidget(new QLabel("Модель", this));
+        bar->addWidget(model);
+        bar->addWidget(new QLabel("Усилие", this));
+        bar->addWidget(effort);
+        bar->addWidget(access);
+        bar->addStretch();
+        bar->addWidget(historyButton);
+        bar->addWidget(renameButton);
+        bar->addWidget(fresh);
+        bar->addWidget(connectButton);
+        outer->addLayout(bar);
     }
 
     panes = new QSplitter(Qt::Horizontal, this);
@@ -300,6 +300,8 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
     chat = new QTextBrowser(vertical);
     chat->setObjectName("codexTranscript");
     chat->setOpenLinks(false);
+    if (mode == Mode::Assistant)
+        chat->setStyleSheet("QTextBrowser#codexTranscript { background: transparent; border: 0; }");
     activity = new QPlainTextEdit(vertical);
     activity->setObjectName("codexActivity");
     activity->setReadOnly(true);
@@ -316,7 +318,12 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
     work->setCheckable(true);
     connect(work, &QPushButton::toggled, activity, &QPlainTextEdit::setVisible);
     row->addWidget(status, 1);
-    row->addWidget(work);
+    if (mode == Mode::Assistant) {
+        work->hide();
+        row->addWidget(connectButton);
+    } else {
+        row->addWidget(work);
+    }
     bodyLayout->addLayout(row);
     auto *prompt = new PromptEdit(body);
     prompt->attach = [this](const QMimeData &data) { return attachImages(data); };
@@ -324,7 +331,10 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
     if (mode == Mode::Assistant)
         setFocusProxy(compose);
     compose->setObjectName("codexInput");
-    compose->setMaximumHeight(100);
+    if (mode == Mode::Assistant)
+        compose->setFixedHeight(46);
+    else
+        compose->setMaximumHeight(100);
     compose->setPlaceholderText(mode == Mode::Assistant ? "Задайте вопрос…" :
                                 "Сообщение Codex · Ctrl+V или перетащите скриншот сюда");
     compose->setPlainText(text(saved, "draft"));
@@ -381,7 +391,11 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
     connect(renameButton, &QPushButton::clicked, this, [this] {
         renameConversation(thread, threadName, this);
     });
-    connect(compose, &QPlainTextEdit::textChanged, this, &Codex::stateChanged);
+    connect(compose, &QPlainTextEdit::textChanged, this, [this] {
+        emit stateChanged();
+        if (this->mode == Mode::Assistant && !compose->toPlainText().isEmpty())
+            emit promptEdited();
+    });
     connect(model, &QComboBox::currentIndexChanged, this, &Codex::efforts);
     connect(effort, &QComboBox::currentIndexChanged, this, [this] {
         if (effort->currentIndex() >= 0)
@@ -726,14 +740,15 @@ void Codex::updateAttachments() {
         }
         delete item;
     }
+    const QSize thumbnail = mode == Mode::Assistant ? QSize(22, 21) : QSize(62, 39);
     for (qsizetype i = 0; i < attachments.size(); ++i) {
         auto *remove = new QToolButton(attachmentTray);
         remove->setText("×");
         remove->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-        const auto thumb = QImage::fromData(attachments.at(i), "PNG").scaled(62, 39,
+        const auto thumb = QImage::fromData(attachments.at(i), "PNG").scaled(thumbnail,
             Qt::KeepAspectRatio, Qt::SmoothTransformation);
         remove->setIcon(QIcon(QPixmap::fromImage(thumb)));
-        remove->setIconSize(QSize(62, 39));
+        remove->setIconSize(thumbnail);
         const auto label = QString("Удалить изображение %1").arg(i + 1);
         remove->setAccessibleName(label);
         remove->setToolTip(label);
@@ -1354,8 +1369,19 @@ void Codex::render() {
         html += "<p><b>" + role.toHtmlEscaped() + "</b></p><p style='white-space:pre-wrap'>" +
             message.toHtmlEscaped().replace('\n', "<br>") + "</p>";
     };
-    for (const auto item : transcript)
+    qsizetype first = 0;
+    if (mode == Mode::Assistant) {
+        for (qsizetype i = transcript.size(); i > 0; --i) {
+            if (text(transcript.at(i - 1).toObject(), "role") == "Вы") {
+                first = i - 1;
+                break;
+            }
+        }
+    }
+    for (qsizetype i = first; i < transcript.size(); ++i) {
+        const auto item = transcript.at(i);
         put(text(item.toObject(), "role"), text(item.toObject(), "text"));
+    }
     if (!currentText.isEmpty())
         put("Кодекс", currentText);
     chat->setHtml(html);
@@ -1377,6 +1403,10 @@ void Codex::updateControls() {
                            ready ? "Войти через ChatGPT" : "Подключить");
     sendButton->setEnabled(authorized && !running && !reading && !contextMismatch && QFileInfo(directory).isDir());
     stopButton->setEnabled(running && !stopping);
+    if (mode == Mode::Assistant) {
+        stopButton->setVisible(running);
+        status->setVisible(status->text() != "Codex готов.");
+    }
     historyButton->setEnabled(true);
     renameButton->setEnabled(ready && !thread.isEmpty() && !renaming && !contextMismatch);
     access->setEnabled(!running);

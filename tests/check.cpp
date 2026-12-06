@@ -10,7 +10,6 @@
 #include <QAction>
 #include <QApplication>
 #include <QClipboard>
-#include <QCheckBox>
 #include <QDropEvent>
 #include <QDialog>
 #include <QMimeData>
@@ -674,8 +673,8 @@ private slots:
             auto *character = dialog.findChild<QComboBox *>("assistantCharacter");
             QVERIFY(chat && character);
             QCOMPARE(character->currentText(), "Скрепка");
-            auto *showClip = dialog.findChild<QCheckBox *>("showAssistantMascot");
-            QVERIFY(showClip && showClip->isChecked());
+            QVERIFY(dialog.width() < 380 && dialog.height() < 300);
+            QVERIFY(dialog.windowFlags().testFlag(Qt::FramelessWindowHint));
             AssistantMascot *mascot = nullptr;
             for (auto *widget : QApplication::topLevelWidgets())
                 if (auto *clip = qobject_cast<AssistantMascot *>(widget))
@@ -684,11 +683,15 @@ private slots:
             QVERIFY(mascot->windowFlags().testFlag(Qt::WindowStaysOnTopHint));
             const auto still = mascot->grab().toImage();
             QTRY_VERIFY(still != mascot->grab().toImage());
+            for (const auto *combo : chat->findChildren<QComboBox *>())
+                QVERIFY(combo->isHidden());
             auto *prompt = chat->findChild<QPlainTextEdit *>("codexInput");
             auto *log = chat->findChild<QTextBrowser *>("codexTranscript");
             QSignalSpy responding(chat, &Codex::respondingChanged);
+            QSignalSpy typing(chat, &Codex::promptEdited);
             QTRY_COMPARE(chat->currentStatus(), "Codex готов.");
             prompt->setPlainText("Вопрос о чанда");
+            QCOMPARE(typing.size(), 1);
             QTest::keyClick(prompt, Qt::Key_Return);
             QTRY_VERIFY(log->toPlainText().contains("Проверка связи"));
             QTRY_COMPARE(responding.size(), 2);
@@ -716,12 +719,21 @@ private slots:
             QTest::mouseClick(mascot, Qt::LeftButton, {}, center);
             QTRY_VERIFY(dialog.isVisible());
             QCOMPARE(chat->threadId(), "assistant-thread");
-            showClip->setChecked(false);
-            QVERIFY(!mascot->isVisible());
-            showClip->setChecked(true);
-            QVERIFY(mascot->isVisible());
+            const auto paperclip = mascot->grab().toImage();
             character->setCurrentIndex(1);
-            QVERIFY(!mascot->isVisible());
+            QVERIFY(mascot->isVisible());
+            QCOMPARE(mascot->windowTitle(), "Эйнштейн");
+            const auto professor = mascot->grab().toImage();
+            QVERIFY(professor != paperclip);
+            QTRY_VERIFY(professor != mascot->grab().toImage());
+            const auto bubblePosition = dialog.pos();
+            mascot->move(mascot->pos() - QPoint(0, 25));
+            QTRY_VERIFY(bubblePosition != dialog.pos());
+            clipPosition = mascot->pos();
+            mascot->close();
+            QVERIFY(!mascot->isVisible() && !dialog.isVisible());
+            dialog.showChat();
+            QVERIFY(mascot->isVisible() && dialog.isVisible());
             dialog.close();
             QCOMPARE(chat->threadId(), "assistant-thread");
         }
@@ -743,6 +755,7 @@ private slots:
         prompt->setPlainText("Вопрос после перезапуска");
         QTest::keyClick(prompt, Qt::Key_Return);
         QTRY_VERIFY(log->toPlainText().contains("Проверка связи"));
+        QVERIFY(!log->toPlainText().contains("Начало"));
         QCOMPARE(chat->threadId(), "assistant-thread");
     }
     void installedCodex() {

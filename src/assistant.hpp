@@ -7,7 +7,6 @@
 
 class AssistantMascot;
 class Codex;
-class QCheckBox;
 class QLabel;
 class QComboBox;
 class QTimer;
@@ -21,14 +20,16 @@ public:
     QString error() const { return openingError; }
     void showChat();
     void dismiss();
+    void noticeAction();
 
 protected:
     void closeEvent(QCloseEvent *event) override;
+    void paintEvent(QPaintEvent *event) override;
 
 private:
     void save();
     void queueSave();
-    void updateMascot();
+    void positionBubble();
     void copyRollout(const QString &path);
 
     QDir directory;
@@ -37,7 +38,8 @@ private:
     Codex *chat = nullptr;
     QLabel *warning = nullptr;
     QComboBox *character = nullptr;
-    QCheckBox *showClip = nullptr;
     QTimer *autosave = nullptr;
     std::unique_ptr<AssistantMascot> mascot;
+    bool tailOnLeft = false;
+    int tailY = 100;
 };

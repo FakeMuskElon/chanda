@@ -5,13 +5,12 @@
 #include <QWidget>
 #include <optional>
 
-class QPainter;
-
 class AssistantMascot final : public QWidget {
     Q_OBJECT
 public:
     AssistantMascot();
-    static void drawPortrait(QPainter &painter, const QRectF &bounds);
+    void setProfessor(bool selected);
+    void react();
     void showNear(const QWidget *anchor);
     void restorePosition(const QPoint &position);
     std::optional<QPoint> savedPosition() const { return lastPosition; }
@@ -19,11 +18,13 @@ public:
 
 signals:
     void chatRequested();
+    void characterRequested(bool professor);
     void hideRequested();
     void positionChanged();
 
 protected:
     void paintEvent(QPaintEvent *event) override;
+    void enterEvent(QEnterEvent *event) override;
     void showEvent(QShowEvent *event) override;
     void hideEvent(QHideEvent *event) override;
     void closeEvent(QCloseEvent *event) override;
@@ -39,6 +40,6 @@ private:
     QTimer animation;
     std::optional<QPoint> lastPosition;
     QPoint pressPoint, dragOrigin;
-    qint64 responseEnded = -1000;
-    bool pressed = false, dragged = false, nativeMove = false, responding = false;
+    qint64 reactedAt = -1000;
+    bool pressed = false, dragged = false, nativeMove = false, responding = false, professor = false;
 };

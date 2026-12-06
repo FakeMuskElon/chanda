@@ -232,6 +232,8 @@ Window::Window(const QString &initial)
     connect(tabs, &QTabWidget::currentChanged, this, [this](int) {
         if (auto *chat = qobject_cast<Codex *>(tabs->currentWidget()))
             chat->activate();
+        if (assistant)
+            assistant->noticeAction();
     });
     const auto bind = [this](const QString &sequence, const std::function<void()> &handler) {
         connect(new QShortcut(QKeySequence(sequence), this), &QShortcut::activated, this, handler);
@@ -383,7 +385,11 @@ void Window::updateFavorites() {
 void Window::addBrowser(const QString &path, const QJsonObject &state) {
     auto *browser = new Browser(this, path, state);
     connect(browser, &Browser::titleChanged, this,
-        [this, browser](const QString &title) { tabs->setTabText(tabs->indexOf(browser), title); });
+        [this, browser](const QString &title) {
+            tabs->setTabText(tabs->indexOf(browser), title);
+            if (assistant && tabs->currentWidget() == browser)
+                assistant->noticeAction();
+        });
     tabs->setCurrentIndex(tabs->addTab(browser, browser->title()));
 }
 

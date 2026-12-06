@@ -44,6 +44,7 @@ signals:
     void conversationRenamed(const QString &id, const QString &name);
     void threadIdentified();
     void respondingChanged(bool active);
+    void promptEdited();
     void stateChanged();
     void rolloutAvailable(const QString &path);
     void titleChanged(const QString &title);
