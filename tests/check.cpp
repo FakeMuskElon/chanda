@@ -1,0 +1,578 @@
+#include "browser.hpp"
+#include "codex.hpp"
+#include "editor.hpp"
+#include "files.hpp"
+#include "window.hpp"
+#include "miniz.h"
+
+#include <QAction>
+#include <QApplication>
+#include <QClipboard>
+#include <QDropEvent>
+#include <QDialog>
+#include <QMimeData>
+#include <QToolButton>
+#include <QComboBox>
+#include <QFile>
+#include <QJsonDocument>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMenu>
+#include <QMessageBox>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QSettings>
+#include <QSplitter>
+#include <QTabWidget>
+#include <QTableView>
+#include <QTemporaryDir>
+#include <QTextBrowser>
+#include <QTimer>
+#include <QToolBar>
+#include <QtTest>
+#include <iostream>
+
+namespace {
+bool put(const QString &path, const QByteArray &data) {
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
+}
+QByteArray get(const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+}
+
+int mockServer() {
+    const auto emitPacket = [](const QJsonObject &obj) {
+        std::cout << QJsonDocument(obj).toJson(QJsonDocument::Compact).constData() << std::endl;
+    };
+    for (std::string line; std::getline(std::cin, line);) {
+        const auto packet = QJsonDocument::fromJson(QByteArray::fromStdString(line)).object();
+        const auto id = packet.value("id");
+        const auto method = packet["method"].toString();
+        QJsonObject result;
+        if (method == "initialized")
+            continue;
+        if (method == "account/read")
+            result["account"] = QJsonObject{{"type", "chatgpt"}};
+        if (method == "model/list")
+            result["data"] = QJsonArray{QJsonObject{{"model", "fixture"}, {"isDefault", true}}};
+        if (method == "thread/read")
+            result["thread"] = QJsonObject{{"id", "fixture-thread"}, {"cwd", QDir::currentPath()},
+                                           {"historyMode", "paginated"}};
+        if (method == "thread/turns/list") {
+            const bool first = !packet["params"].toObject().contains("cursor");
+            const auto item = QJsonObject{{"type", "agentMessage"}, {"text", first ? "Начало" : "Конец"}};
+            result["data"] = QJsonArray{QJsonObject{{"items", QJsonArray{item}}}};
+            if (first)
+                result["nextCursor"] = "page-2";
+        }
+        if (method == "thread/start" || method == "thread/resume") {
+            const auto params = packet["params"].toObject();
+            if (params["sandbox"] != "danger-full-access" || params["approvalPolicy"] != "never")
+                return 3;
+            result["thread"] = QJsonObject{{"id", "fixture-thread"}};
+        }
+        if (method == "turn/start") {
+            const auto params = packet["params"].toObject();
+            const auto content = params["input"].toArray();
+            const auto first = content.at(0).toObject();
+            const bool imageOnly = first["type"] == "localImage";
+            const auto policy = params["sandboxPolicy"].toObject()["type"].toString();
+            if (policy != (imageOnly ? "workspaceWrite" : "dangerFullAccess") ||
+                    params["approvalPolicy"] != (imageOnly ? "on-request" : "never"))
+                return 4;
+            if (imageOnly ? content.size() != 1
+                          : (content.size() != 2 || first["text"] != "Привет"))
+                return 5;
+            const auto imageItem = content.last().toObject();
+            const QImage image(imageItem["path"].toString());
+            if (imageItem["type"] != "localImage" || image.size() != QSize(40, 20) ||
+                    image.pixelColor(0, 0) != QColor(Qt::blue))
+                return 6;
+            result["turn"] = QJsonObject{{"id", "fixture-turn"}};
+        }
+        if (!id.isUndefined())
+            emitPacket({{"id", id}, {"result", result}});
+        const auto notify = [&](const QString &event, QJsonObject params) {
+            params["threadId"] = "fixture-thread";
+            emitPacket({{"method", event}, {"params", params}});
+        };
+        if (method == "turn/start") {
+            notify("item/agentMessage/delta", {{"itemId", "a"}, {"delta", "Проверка"}});
+            notify("item/completed", {{"item", QJsonObject{{"type", "agentMessage"}, {"id", "a"},
+                                                            {"text", "Проверка связи"}}}});
+            notify("turn/completed", {{"turn", QJsonObject{{"id", "fixture-turn"}, {"status", "completed"}}}});
+        }
+    }
+    return 0;
+}
+} // namespace
+
+class Checks final : public QObject {
+    Q_OBJECT
+    QTemporaryDir tmp;
+private slots:
+    void initTestCase() {
+        QVERIFY(tmp.isValid());
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, tmp.filePath("config"));
+        QSettings(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++").setValue("dark", true);
+    }
+    void files() {
+        QDir root(tmp.path());
+        QVERIFY(root.mkpath("исходная/пустая"));
+        QVERIFY(root.mkdir("копия"));
+        const QString file = root.filePath("исходная/пример.txt");
+        QVERIFY(put(file, QString("Листва").toUtf8()));
+        const auto token = std::make_shared<std::atomic_bool>(false);
+        const Files::Location where{root.filePath("исходная"), {}, false};
+        auto list = Files::list(where, "пример", true, false, token);
+        QCOMPARE(list.entries.size(), 1);
+        QCOMPARE(Files::preview(where, list.entries.first()).text, QString("Листва"));
+        const auto target = root.filePath("копия/исходная");
+        QCOMPARE(Files::transfer(where.path, target, false, false), QString{});
+        QVERIFY(QFileInfo(target + "/пустая").isDir());
+        QCOMPARE(get(target + "/пример.txt"), get(file));
+        QVERIFY(!Files::transfer(where.path, where.path + "/внутри", false, false).isEmpty());
+        QVERIFY(!Files::transfer(file, target + "/пример.txt", false, false).isEmpty());
+        QVERIFY(put(file, "second version"));
+        QCOMPARE(Files::transfer(file, target + "/пример.txt", false, true), QString{});
+        QCOMPARE(get(target + "/пример.txt"), QByteArray("second version"));
+        QCOMPARE(Files::transfer(target + "/пример.txt", target + "/renamed.txt", true, false), QString{});
+        QVERIFY(!QFileInfo::exists(target + "/пример.txt"));
+        QCOMPARE(get(target + "/renamed.txt"), QByteArray("second version"));
+        Files::Filter filter;
+        filter.min = "1,5 МиБ";
+        filter.max = "2 MB";
+        QDate from, to;
+        qint64 min, max;
+        QVERIFY(Files::parseFilter(filter, from, to, min, max));
+        QCOMPARE(min, 1572864);
+        QCOMPARE(max, 2000000);
+        filter.to = "31.02.2026";
+        QVERIFY(!Files::parseFilter(filter, from, to, min, max));
+    }
+    void zip() {
+        mz_zip_archive writer{};
+        QVERIFY(mz_zip_writer_init_heap(&writer, 0, 0));
+        QVERIFY(mz_zip_writer_add_mem(&writer, "inside/file.txt", "hello", 5, MZ_DEFAULT_COMPRESSION));
+        QVERIFY(mz_zip_writer_add_mem(&writer, "../escape.txt", "bad", 3, 0));
+        void *bytes = nullptr;
+        size_t length = 0;
+        QVERIFY(mz_zip_writer_finalize_heap_archive(&writer, &bytes, &length));
+        mz_zip_writer_end(&writer);
+        Files::Location archive{tmp.filePath("архив.zip"), {}, true};
+        QVERIFY(put(archive.path, QByteArray(static_cast<const char *>(bytes), length)));
+        mz_free(bytes);
+        auto token = std::make_shared<std::atomic_bool>(false);
+        auto list = Files::list(archive, {}, false, false, token);
+        QCOMPARE(list.entries.size(), 1);
+        QVERIFY(list.entries.first().directory);
+        archive.archiveFolder = list.entries.first().path;
+        list = Files::list(archive, {}, false, false, token);
+        QCOMPARE(list.entries.size(), 1);
+        QCOMPARE(Files::preview(archive, list.entries.first()).text, QString("hello"));
+        const auto out = tmp.filePath("извлечён.txt");
+        QCOMPARE(Files::extract(archive, list.entries.first(), out), QString{});
+        QCOMPARE(get(out), QByteArray("hello"));
+        QVERIFY(!Files::extract(archive, list.entries.first(), archive.path).isEmpty());
+    }
+    void recursiveFilterLimit() {
+        mz_zip_archive writer{};
+        QVERIFY(mz_zip_writer_init_heap(&writer, 0, 0));
+        for (int i = 0; i != 5002; ++i) {
+            const QByteArray name = QByteArray::number(i) + ".txt";
+            QVERIFY(mz_zip_writer_add_mem(&writer, name.constData(), "x", 1, 0));
+        }
+        QVERIFY(mz_zip_writer_add_mem(&writer, "last.csv", "x", 1, 0));
+        void *bytes = nullptr;
+        size_t length = 0;
+        QVERIFY(mz_zip_writer_finalize_heap_archive(&writer, &bytes, &length));
+        mz_zip_writer_end(&writer);
+        Files::Location archive{tmp.filePath("many.zip"), {}, true};
+        QVERIFY(put(archive.path, QByteArray(static_cast<const char *>(bytes), length)));
+        mz_free(bytes);
+        auto token = std::make_shared<std::atomic_bool>(false);
+        Files::Filter criteria;
+        criteria.types = {"Таблицы"};
+        auto result = Files::list(archive, {}, true, false, token, criteria);
+        QCOMPARE(result.entries.size(), 1);
+        QVERIFY(!result.limited);
+        QCOMPARE(result.available.value("Документы"), 5002);
+        QCOMPARE(result.entries.at(0).name, "last.csv");
+    }
+    void browserAndSession() {
+        const auto path = tmp.filePath("исходная");
+        Window first(path);
+        first.show();
+        auto *tabs = first.findChild<QTabWidget *>("mainTabs");
+        QVERIFY(tabs);
+        auto *browser = qobject_cast<Browser *>(tabs->currentWidget());
+        QVERIFY(browser);
+        auto *view = browser->findChild<QTableView *>("fileList");
+        auto *search = browser->findChild<QLineEdit *>("search");
+        QVERIFY(view && search);
+        QTRY_COMPARE(view->model()->rowCount(), 2);
+        search->setText("пример");
+        QCOMPARE(view->model()->rowCount(), 1);
+        view->selectRow(0);
+        auto *preview = browser->findChild<QPlainTextEdit *>("previewText");
+        QVERIFY(preview);
+        QTRY_COMPARE(preview->toPlainText(), "second version");
+        browser->go(tmp.filePath("архив.zip"));
+        QTRY_COMPARE(view->model()->rowCount(), 1);
+        QCOMPARE(view->model()->index(0, 0).data().toString(), "inside");
+        view->setFocus();
+        view->selectRow(0);
+        QTest::keyClick(view, Qt::Key_Return);
+        QTRY_COMPARE(view->model()->index(0, 0).data().toString(), "file.txt");
+        QTest::keyClick(view, Qt::Key_T, Qt::ControlModifier);
+        QTRY_COMPARE(tabs->count(), 2);
+        first.close();
+        Window second({});
+        auto *restored = second.findChild<QTabWidget *>("mainTabs");
+        QVERIFY(restored);
+        QCOMPARE(restored->count(), 2);
+        auto *reopened = restored->widget(0)->findChild<QTableView *>("fileList");
+        QVERIFY(reopened);
+        QTRY_COMPARE(reopened->model()->index(0, 0).data().toString(), "file.txt");
+    }
+    void textEditor() {
+        QTemporaryDir folder(tmp.filePath("editor-XXXXXX"));
+        QVERIFY(folder.isValid());
+        const auto path = folder.filePath("notes.md");
+        const auto invalid = folder.filePath("broken.txt");
+        const QByteArray bom = QByteArray::fromHex("efbbbf");
+        const auto original = bom + QString("Заголовок\r\nРаз\u00a0два\r\n").toUtf8();
+        QVERIFY(put(path, original));
+        QVERIFY(put(invalid, QByteArray("a\0b", 3)));
+        QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++");
+        prefs.remove("tabs");
+        Window window(folder.path());
+        window.show();
+        auto *tabs = window.findChild<QTabWidget *>("mainTabs");
+        QVERIFY(tabs);
+        auto *browser = qobject_cast<Browser *>(tabs->currentWidget());
+        QVERIFY(browser);
+        auto *view = browser->findChild<QTableView *>("fileList");
+        QTRY_COMPARE(view->model()->rowCount(), 2);
+        const auto note = view->model()->index(1, 0);
+        QCOMPARE(note.data().toString(), "notes.md");
+        view->setFocus();
+        view->selectRow(note.row());
+        QTest::keyClick(view, Qt::Key_Return);
+        QTRY_COMPARE(tabs->count(), 2);
+        auto *edit = tabs->currentWidget()->findChild<QPlainTextEdit *>("editorText");
+        QVERIFY(edit);
+        QCOMPARE(edit->toPlainText(), "Заголовок\nРаз два\n");
+        window.openTextFile(path);
+        QCOMPARE(tabs->count(), 2);
+        window.openTextFile(invalid);
+        QCOMPARE(tabs->count(), 2);
+
+        QTest::keyClick(edit, Qt::Key_F, Qt::ControlModifier);
+        auto *find = tabs->currentWidget()->findChild<QLineEdit *>("editorFind");
+        QVERIFY(find && find->isVisible());
+        find->setText("Заголовок");
+        QTest::keyClick(find, Qt::Key_Return);
+        QCOMPARE(edit->textCursor().selectedText(), "Заголовок");
+        QTest::keyClick(find, Qt::Key_Escape);
+        QVERIFY(!find->isVisible());
+        edit->moveCursor(QTextCursor::End);
+        edit->insertPlainText("Третья строка\n");
+        QVERIFY(tabs->tabText(tabs->currentIndex()).endsWith('*'));
+        QTest::keyClick(edit, Qt::Key_S, Qt::ControlModifier);
+        const auto saved = original + QString("Третья строка\r\n").toUtf8();
+        QCOMPARE(get(path), saved);
+        QVERIFY(!edit->document()->isModified());
+
+        const auto answerPrompt = [](const QString &label, const auto &operation) {
+            bool answered = false;
+            QTimer timer;
+            timer.setSingleShot(true);
+            QObject::connect(&timer, &QTimer::timeout, &timer, [&] {
+                auto *prompt = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+                if (!prompt)
+                    return;
+                for (auto *button : prompt->buttons()) {
+                    if (button->text() == label) {
+                        answered = true;
+                        button->click();
+                        return;
+                    }
+                }
+                prompt->reject();
+            });
+            timer.start();
+            operation();
+            return answered;
+        };
+        auto *save = tabs->currentWidget()->findChild<QAction *>("editorSave");
+        QVERIFY(save);
+        edit->insertPlainText("Ещё");
+        QVERIFY(put(path, "external change"));
+        const auto saveFile = [save] { save->trigger(); };
+        QVERIFY(answerPrompt("Отмена", saveFile));
+        QCOMPARE(get(path), QByteArray("external change"));
+        QVERIFY(edit->document()->isModified());
+        QVERIFY(answerPrompt("Отмена", [tabs] { tabs->tabCloseRequested(tabs->currentIndex()); }));
+        QCOMPARE(tabs->count(), 2);
+        bool closed = false;
+        const auto closeWindow = [&] { closed = window.close(); };
+        QVERIFY(answerPrompt("Отмена", closeWindow));
+        QVERIFY(!closed);
+        QVERIFY(answerPrompt("Записать", saveFile));
+        const auto replaced = saved + QString("Ещё").toUtf8();
+        QCOMPARE(get(path), replaced);
+        QVERIFY(!edit->document()->isModified());
+        edit->insertPlainText("Черновик");
+        QVERIFY(answerPrompt("Не сохранять", closeWindow));
+        QVERIFY(closed);
+        Window restored({});
+        auto *restoredTabs = restored.findChild<QTabWidget *>("mainTabs");
+        QCOMPARE(restoredTabs->count(), 2);
+        auto *restoredEdit = restoredTabs->currentWidget()->findChild<QPlainTextEdit *>("editorText");
+        QVERIFY(restoredEdit);
+        QCOMPARE(restoredEdit->toPlainText(), "Заголовок\nРаз два\nТретья строка\nЕщё");
+    }
+    void textEditorUnicode_data() {
+        QTest::addColumn<QByteArray>("originalHex");
+        QTest::addColumn<QByteArray>("extraHex");
+        QTest::newRow("utf16le") << QByteArray("fffe16040d00") << QByteArray("1104");
+        QTest::newRow("utf16be") << QByteArray("feff0416000d") << QByteArray("0411");
+        QTest::newRow("utf32le") << QByteArray("fffe0000160400000d000000") << QByteArray("11040000");
+        QTest::newRow("utf32be") << QByteArray("0000feff000004160000000d") << QByteArray("00000411");
+    }
+    void textEditorUnicode() {
+        QFETCH(QByteArray, originalHex);
+        QFETCH(QByteArray, extraHex);
+        const auto path = tmp.filePath("unicode.txt");
+        QVERIFY(put(path, QByteArray::fromHex(originalHex)));
+        TextEditor editor(path);
+        QCOMPARE(editor.load(), QString{});
+        auto *edit = editor.findChild<QPlainTextEdit *>("editorText");
+        QCOMPARE(edit->toPlainText(), "Ж\n");
+        edit->moveCursor(QTextCursor::End);
+        edit->insertPlainText("Б");
+        editor.findChild<QAction *>("editorSave")->trigger();
+        QCOMPARE(get(path), QByteArray::fromHex(originalHex + extraHex));
+    }
+    void themes() {
+        QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++");
+        prefs.remove("theme");
+        prefs.setValue("dark", false);
+        Window window(tmp.path());
+        window.show();
+        QCOMPARE(qApp->palette().color(QPalette::Window), QColor("#f4f6f1"));
+        auto *button = window.findChild<QToolButton *>("settingsButton");
+        QVERIFY(button);
+        button->click();
+        auto *dialog = window.findChild<QDialog *>("appSettings");
+        QVERIFY(dialog && dialog->isVisible());
+        auto *selector = dialog->findChild<QComboBox *>("appearanceTheme");
+        QVERIFY(selector);
+        QCOMPARE(selector->count(), 4);
+        QCOMPARE(selector->currentData().toString(), "light");
+        selector->setCurrentIndex(selector->findData("norton"));
+        QCOMPARE(qApp->palette().color(QPalette::Base), QColor("#091c6a"));
+        QCOMPARE(qApp->palette().color(QPalette::HighlightedText), QColor("#061a49"));
+        QCOMPARE(qApp->font().styleHint(), QFont::Monospace);
+        selector->setCurrentIndex(selector->findData("dark"));
+        QCOMPARE(qApp->palette().color(QPalette::Window), QColor("#171e1d"));
+        selector->setCurrentIndex(selector->findData("matrix"));
+        QCOMPARE(qApp->palette().color(QPalette::Window), QColor("#030b07"));
+        QCOMPARE(selector->currentText(), "Матрица");
+        prefs.sync();
+        QCOMPARE(prefs.value("theme").toString(), "matrix");
+        dialog->close();
+        window.close();
+
+        Window reopened(tmp.path());
+        QCOMPARE(qApp->palette().color(QPalette::Window), QColor("#030b07"));
+        reopened.findChild<QToolButton *>("settingsButton")->click();
+        auto *restored = reopened.findChild<QComboBox *>("appearanceTheme");
+        QVERIFY(restored);
+        QCOMPARE(restored->currentData().toString(), "matrix");
+    }
+    void navigationAndCommands() {
+        QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++");
+        prefs.remove("tabs");
+        prefs.remove("navigationVisible");
+        prefs.setValue("theme", "light");
+        const QStringList commands{"Новый файл", "Новая папка", "Копировать", "Вырезать", "Вставить",
+            "Командная строка", "Свойства", "Просмотр", "Переименовать", "Удалить", "Копировать путь",
+            "Фильтры", "Кодекс"};
+        prefs.setValue("toolbar", commands);
+        Window window(tmp.path());
+        window.show();
+        auto *navigation = window.findChild<QWidget *>("navigation");
+        auto *toggle = window.findChild<QToolButton *>("navigationToggle");
+        auto *tabs = window.findChild<QTabWidget *>("mainTabs");
+        QVERIFY(navigation && toggle && tabs);
+        auto *toolbar = tabs->currentWidget()->findChild<QToolBar *>("fileActions");
+        QVERIFY(toolbar);
+        QCOMPARE(toolbar->toolButtonStyle(), Qt::ToolButtonIconOnly);
+        QStringList labels;
+        QAction *preview = nullptr;
+        QAction *more = nullptr;
+        for (auto *action : toolbar->actions()) {
+            if (action->text().isEmpty())
+                continue;
+            QVERIFY(!action->icon().isNull());
+            QCOMPARE(action->toolTip(), action->text());
+            labels.append(action->text());
+            if (action->text() == "Просмотр")
+                preview = action;
+            if (action->text() == "Ещё")
+                more = action;
+        }
+        QCOMPARE(labels, commands + QStringList({"Ещё", "Настроить"}));
+        QVERIFY(preview && more && more->menu());
+        auto *previewButton = qobject_cast<QToolButton *>(toolbar->widgetForAction(preview));
+        auto *moreButton = qobject_cast<QToolButton *>(toolbar->widgetForAction(more));
+        QVERIFY(previewButton && moreButton);
+        QCOMPARE(previewButton->toolButtonStyle(), Qt::ToolButtonIconOnly);
+        QCOMPARE(previewButton->toolTip(), "Просмотр");
+        QCOMPARE(moreButton->popupMode(), QToolButton::InstantPopup);
+        auto *previewPane = tabs->currentWidget()->findChild<QWidget *>("fileSidebar");
+        const bool showing = previewPane->isVisible();
+        previewButton->click();
+        QCOMPARE(previewPane->isVisible(), !showing);
+
+        const auto light = preview->icon().pixmap(18).toImage();
+        window.findChild<QToolButton *>("settingsButton")->click();
+        auto *dialog = window.findChild<QDialog *>("appSettings");
+        auto *selector = dialog->findChild<QComboBox *>("appearanceTheme");
+        for (const auto *theme : {"dark", "norton", "matrix"}) {
+            selector->setCurrentIndex(selector->findData(theme));
+            const auto colored = preview->icon().pixmap(18).toImage();
+            QVERIFY(colored != light);
+        }
+        dialog->close();
+
+        auto *splitter = qobject_cast<QSplitter *>(navigation->parentWidget());
+        QVERIFY(splitter);
+        splitter->setSizes({235, 900});
+        const int sidebarWidth = navigation->width();
+        const int tabsWidth = tabs->width();
+        QVERIFY(navigation->isVisible());
+        toggle->click();
+        QVERIFY(navigation->isHidden());
+        QVERIFY(toggle->isVisible());
+        QTRY_VERIFY(tabs->width() > tabsWidth);
+        QVERIFY(toggle->toolTip().startsWith("Показать"));
+        QVERIFY(window.close());
+
+        Window restored(tmp.path());
+        restored.show();
+        restored.activateWindow();
+        auto *restoredNavigation = restored.findChild<QWidget *>("navigation");
+        auto *restoredToggle = restored.findChild<QToolButton *>("navigationToggle");
+        QVERIFY(restoredNavigation && restoredToggle);
+        QVERIFY(restoredNavigation->isHidden());
+        restoredToggle->setFocus();
+        QTRY_VERIFY(restored.isActiveWindow());
+        QTest::keyClick(restoredToggle, Qt::Key_B, Qt::ControlModifier);
+        QTRY_VERIFY(restoredNavigation->isVisible());
+        QCOMPARE(restoredNavigation->width(), sidebarWidth);
+        QVERIFY(restoredToggle->toolTip().startsWith("Скрыть"));
+        restored.close();
+        prefs.remove("toolbar");
+        prefs.remove("navigationVisible");
+    }
+    void chat() {
+        qputenv("LISTVA_CODEX_EXE", QApplication::applicationFilePath().toUtf8());
+        Codex chat(tmp.path(), {});
+        chat.show();
+        chat.activate();
+        auto *input = chat.findChild<QPlainTextEdit *>("codexInput");
+        auto *log = chat.findChild<QTextBrowser *>("codexTranscript");
+        QVERIFY(input && log);
+        QComboBox *model = nullptr;
+        for (auto *combo : chat.findChildren<QComboBox *>())
+            if (combo->accessibleName() == "Модель")
+                model = combo;
+        QVERIFY(model);
+        QTRY_COMPARE_WITH_TIMEOUT(model->currentData().toString(), "fixture", 10000);
+        auto *tray = chat.findChild<QWidget *>("codexAttachments");
+        QVERIFY(tray && tray->isHidden());
+        QImage screenshot(40, 20, QImage::Format_RGB32);
+        screenshot.fill(Qt::blue);
+        auto *clip = QApplication::clipboard();
+        clip->setImage(screenshot);
+        input->paste();
+        QCOMPARE(chat.state()["draftImages"].toArray().size(), 1);
+        QVERIFY(tray->isVisible());
+        const auto draft = chat.state();
+        Codex draftTab(tmp.path(), draft);
+        QCOMPARE(draftTab.state()["draftImages"], draft["draftImages"]);
+        QVERIFY(!draftTab.findChild<QWidget *>("codexAttachments")->isHidden());
+        tray->findChild<QToolButton *>()->click();
+        QVERIFY(tray->isHidden());
+
+        const auto file = tmp.filePath("снимок.png");
+        QVERIFY(screenshot.save(file));
+        QMimeData drag;
+        drag.setUrls({QUrl::fromLocalFile(file)});
+        QDragEnterEvent enter(QPoint(2, 2), Qt::CopyAction, &drag, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(input->viewport(), &enter);
+        QVERIFY(enter.isAccepted());
+        QDropEvent drop(QPointF(2, 2), Qt::CopyAction, &drag, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(input->viewport(), &drop);
+        QVERIFY(drop.isAccepted());
+        QCOMPARE(chat.state()["draftImages"].toArray().size(), 1);
+
+        clip->setText("Привет");
+        input->paste();
+        QCOMPARE(input->toPlainText(), "Привет");
+        QTest::keyClick(input, Qt::Key_Return);
+        QTRY_VERIFY(log->toPlainText().contains("Проверка связи"));
+        QCOMPARE(chat.threadId(), "fixture-thread");
+        QCOMPARE(chat.state()["messages"].toArray().size(), 2);
+        QCOMPARE(log->toPlainText().count("Проверка"), 1);
+        QTest::keyClick(input, Qt::Key_Up);
+        QCOMPARE(input->toPlainText(), "Привет");
+        input->clear();
+        QComboBox *access = nullptr;
+        for (auto *combo : chat.findChildren<QComboBox *>())
+            if (combo->accessibleName() == "Доступ")
+                access = combo;
+        QVERIFY(access && access->currentData().toBool());
+        access->setCurrentIndex(0);
+        clip->setImage(screenshot);
+        input->paste();
+        QTest::keyClick(input, Qt::Key_Return);
+        QTRY_COMPARE(log->toPlainText().count("Проверка связи"), 2);
+        QCOMPARE(chat.state()["draftImages"].toArray().size(), 0);
+        QCOMPARE(log->toPlainText().count("[Изображений: 1]"), 2);
+        Codex restored(tmp.path(), {{"thread", "fixture-thread"}});
+        restored.activate();
+        auto *history = restored.findChild<QTextBrowser *>("codexTranscript");
+        QVERIFY(history);
+        QTRY_VERIFY(history->toPlainText().contains("Конец"));
+        QVERIFY(history->toPlainText().contains("Начало"));
+        QCOMPARE(restored.state()["messages"].toArray().size(), 2);
+        qunsetenv("LISTVA_CODEX_EXE");
+    }
+    void installedCodex() {
+        if (!qEnvironmentVariableIsSet("LISTVA_CHECK_INSTALLED_CODEX"))
+            QSKIP("Optional check against the installed Codex account");
+        Codex chat(tmp.path(), {});
+        chat.activate();
+        QComboBox *model = nullptr;
+        for (auto *combo : chat.findChildren<QComboBox *>())
+            if (combo->accessibleName() == "Модель")
+                model = combo;
+        QVERIFY(model);
+        QTRY_VERIFY_WITH_TIMEOUT(model->count() > 0, 35000);
+    }
+};
+
+int main(int argc, char **argv) {
+    if (argc == 2 && QByteArray(argv[1]) == "app-server")
+        return mockServer();
+    QApplication app(argc, argv);
+    Checks checks;
+    return QTest::qExec(&checks, argc, argv);
+}
+#include "check.moc"

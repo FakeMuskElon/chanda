@@ -1,0 +1,10 @@
+Chanda uses Qt Widgets, Qt GUI, Qt Core, Qt Concurrent and the Qt platform and image plugins.
+Qt is copyright The Qt Company and the Qt Project contributors.
+The supplied Windows build uses dynamically linked Qt 6.8.3 under LGPL-3.0.
+Qt source and bundled third-party notices:
+https://download.qt.io/archive/qt/6.8/6.8.3/single/
+https://doc.qt.io/qt-6.8/licenses-used-in-qt.html
+
+The Windows build uses the GCC 13.1.0 runtime libraries and MinGW-w64 winpthreads.
+The GCC libraries carry the GCC Runtime Library Exception, included here.
+The miniz license is provided in miniz.txt.
