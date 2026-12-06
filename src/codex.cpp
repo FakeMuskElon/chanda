@@ -4,6 +4,7 @@
 #include <QBuffer>
 #include <QFile>
 #include <QImageReader>
+#include <QInputDialog>
 #include <QMimeData>
 #include <QPixmap>
 #include <QTemporaryDir>
@@ -84,9 +85,19 @@ QString chatTitle(const QJsonObject &thread) {
         title = text(thread, "preview").simplified();
     if (title.isEmpty())
         title = "Чат Codex";
-    return title.size() > 56 ? title.left(55) + "…" : title;
+    return title;
 }
 
+bool sameFolder(const QString &first, const QString &second) {
+    const auto normalize = [](const QString &path) {
+        return QDir::cleanPath(QDir::fromNativeSeparators(path));
+    };
+#ifdef Q_OS_WIN
+    return normalize(first).compare(normalize(second), Qt::CaseInsensitive) == 0;
+#else
+    return normalize(first) == normalize(second);
+#endif
+}
 
 constexpr int maxAttachments = 6;
 constexpr qsizetype maxAttachmentBytes = 12 * 1024 * 1024;
@@ -139,8 +150,82 @@ protected:
 QSettings prefs() { return QSettings(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++"); }
 } // namespace
 
-Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent)
-    : QWidget(parent), directory(folder), thread(text(saved, "thread")), transcript(saved["messages"].toArray()) {
+class CodexHistory final : public QDialog {
+public:
+    CodexHistory(bool allFolders, QWidget *parent)
+        : QDialog(parent), allFolders(allFolders) {
+        setAttribute(Qt::WA_DeleteOnClose);
+        setObjectName("codexHistory");
+        setWindowTitle(allFolders ? "Чаты Codex" : "Чаты папки");
+        resize(620, 420);
+        auto *layout = new QVBoxLayout(this);
+        auto *filters = new QHBoxLayout;
+        search = new QLineEdit(this);
+        search->setObjectName("codexHistorySearch");
+        search->setPlaceholderText("Поиск по названию");
+        find = new QPushButton("Найти", this);
+        scope = new QComboBox(this);
+        scope->setAccessibleName("Раздел истории");
+        scope->addItem("Активные", false);
+        scope->addItem("Архив", true);
+        filters->addWidget(search, 1);
+        filters->addWidget(find);
+        filters->addWidget(scope);
+        layout->addLayout(filters);
+        list = new QListWidget(this);
+        list->setObjectName("codexHistoryList");
+        list->setWordWrap(true);
+        layout->addWidget(list, 1);
+        status = new QLabel(this);
+        status->setTextFormat(Qt::PlainText);
+        status->setWordWrap(true);
+        layout->addWidget(status);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
+        fresh = buttons->addButton("Новый чат", QDialogButtonBox::ActionRole);
+        more = buttons->addButton("Загрузить ещё", QDialogButtonBox::ActionRole);
+        open = buttons->addButton("Открыть", QDialogButtonBox::ActionRole);
+        rename = buttons->addButton("Переименовать", QDialogButtonBox::ActionRole);
+        layout->addWidget(buttons);
+        open->setEnabled(false);
+        rename->setEnabled(false);
+        more->hide();
+        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        connect(list, &QListWidget::currentItemChanged, this, [this](QListWidgetItem *item) {
+            open->setEnabled(item != nullptr);
+            rename->setEnabled(item != nullptr);
+        });
+    }
+
+    void setRow(QListWidgetItem *item, const QJsonObject &chat) const {
+        const auto title = chatTitle(chat);
+        const auto folder = QDir::toNativeSeparators(text(chat, "cwd"));
+        const auto stamp = chat["updatedAt"].toInteger();
+        const auto date = stamp ? QDateTime::fromSecsSinceEpoch(stamp).toString("dd.MM.yyyy HH:mm") : QString{};
+        const auto details = QStringList{allFolders ? folder : QString{}, date};
+        QStringList fields;
+        for (const auto &field : details)
+            if (!field.isEmpty())
+                fields.append(field);
+        item->setText(title.left(140) + (fields.isEmpty() ? QString{} : "\n" + fields.join("  ·  ")));
+        item->setToolTip(title + "\n" + folder);
+        item->setData(Qt::UserRole, chat);
+    }
+
+    const bool allFolders;
+    QLineEdit *search;
+    QComboBox *scope;
+    QListWidget *list;
+    QLabel *status;
+    QPushButton *find, *fresh, *open, *rename, *more;
+    QString cursor, query;
+    QSet<QString> seenCursors, ids;
+    int generation = 0;
+    bool loading = false;
+};
+
+Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, Mode mode)
+    : QWidget(parent), mode(mode), directory(folder), thread(text(saved, "thread")),
+      threadName(text(saved, "name")), transcript(saved["messages"].toArray()) {
     preferredModel = saved["model"].toString(prefs().value("codex/model").toString());
     preferredEffort = saved["effort"].toString(prefs().value("codex/effort").toString());
 
@@ -160,6 +245,8 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent)
     access->setCurrentIndex(1);
     connectButton = new QPushButton("Подключить", this);
     historyButton = new QPushButton("Чаты папки", this);
+    renameButton = new QPushButton("Переименовать", this);
+    renameButton->setObjectName("codexRename");
     auto *fresh = new QPushButton("Новый чат", this);
     bar->addWidget(new QLabel("Модель", this));
     bar->addWidget(model);
@@ -168,9 +255,15 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent)
     bar->addWidget(access);
     bar->addStretch();
     bar->addWidget(historyButton);
+    bar->addWidget(renameButton);
     bar->addWidget(fresh);
     bar->addWidget(connectButton);
     outer->addLayout(bar);
+    if (mode == Mode::Assistant) {
+        historyButton->hide();
+        renameButton->hide();
+        fresh->hide();
+    }
 
     panes = new QSplitter(Qt::Horizontal, this);
     panes->setChildrenCollapsible(false);
@@ -199,6 +292,10 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent)
     auto *body = new QWidget(panes);
     auto *bodyLayout = new QVBoxLayout(body);
     bodyLayout->setContentsMargins(8, 0, 0, 0);
+    if (mode == Mode::Assistant || !QFileInfo(directory).isDir()) {
+        tree->hide();
+        bodyLayout->setContentsMargins(0, 0, 0, 0);
+    }
     auto *vertical = new QSplitter(Qt::Vertical, body);
     chat = new QTextBrowser(vertical);
     chat->setObjectName("codexTranscript");
@@ -226,7 +323,8 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent)
     compose = prompt;
     compose->setObjectName("codexInput");
     compose->setMaximumHeight(100);
-    compose->setPlaceholderText("Сообщение Codex · Ctrl+V или перетащите скриншот сюда");
+    compose->setPlaceholderText(mode == Mode::Assistant ? "Задайте вопрос…" :
+                                "Сообщение Codex · Ctrl+V или перетащите скриншот сюда");
     compose->setPlainText(text(saved, "draft"));
     compose->installEventFilter(this);
     bodyLayout->addWidget(compose);
@@ -276,8 +374,12 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent)
         else if (!started)
             start();
     });
-    connect(historyButton, &QPushButton::clicked, this, &Codex::showHistory);
-    connect(fresh, &QPushButton::clicked, this, [this] { emit openConversation({}); });
+    connect(historyButton, &QPushButton::clicked, this, [this] { showHistory(); });
+    connect(fresh, &QPushButton::clicked, this, [this] { emit openConversation(directory, {}); });
+    connect(renameButton, &QPushButton::clicked, this, [this] {
+        renameConversation(thread, threadName, this);
+    });
+    connect(compose, &QPlainTextEdit::textChanged, this, &Codex::stateChanged);
     connect(model, &QComboBox::currentIndexChanged, this, &Codex::efforts);
     connect(effort, &QComboBox::currentIndexChanged, this, [this] {
         if (effort->currentIndex() >= 0)
@@ -298,7 +400,8 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent)
         if (child)
             CloseHandle(child);
 #endif
-        request("initialize", {{"clientInfo", QJsonObject{{"name", "chanda"}, {"title", "чанда"}, {"version", "1.0"}}},
+        request("initialize", {{"clientInfo", QJsonObject{{"name", "chanda"}, {"title", "чанда"},
+                                                         {"version", QCoreApplication::applicationVersion()}}},
             {"capabilities", QJsonObject{{"experimentalApi", true}}}},
             [this](const QJsonObject &, const QString &error) {
                 if (!error.isEmpty()) {
@@ -308,7 +411,10 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent)
                 }
                 write({{"method", "initialized"}});
                 ready = true;
-                checkAccount();
+                if (history)
+                    loadHistory(true);
+                if (this->mode != Mode::History)
+                    checkAccount();
             });
     });
     connect(&process, &QProcess::readyReadStandardOutput, this, &Codex::read);
@@ -324,12 +430,13 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent)
     });
     connect(&process, &QProcess::finished, this, [this](int, QProcess::ExitStatus) {
         for (auto *dialog : findChildren<QDialog *>(QString{}, Qt::FindDirectChildrenOnly))
-            dialog->reject();
+            if (dialog != history.data())
+                dialog->reject();
 #ifdef Q_OS_WIN
         if (jobHandle)
             CloseHandle(std::exchange(jobHandle, nullptr));
 #endif
-        started = ready = running = stopping = authorized = resumed = reading = false;
+        started = ready = running = stopping = authorized = resumed = reading = renaming = false;
         currentItem.clear();
         turn.clear();
         imageFiles.reset();
@@ -386,7 +493,7 @@ QJsonObject Codex::state() const {
     QJsonArray draftImages;
     for (const auto &png : attachments)
         draftImages.append(QString::fromLatin1(png.toBase64()));
-    return {{"kind", "codex"}, {"folder", directory}, {"thread", thread},
+    return {{"kind", "codex"}, {"folder", directory}, {"thread", thread}, {"name", threadName},
         {"draft", compose->toPlainText()}, {"draftImages", draftImages}, {"messages", history},
         {"model", preferredModel}, {"effort", preferredEffort},
         {"treeWidth", panes->sizes().value(0, 205)}};
@@ -425,7 +532,7 @@ void Codex::start() {
     }
     started = true;
     input.clear();
-    process.setWorkingDirectory(directory);
+    process.setWorkingDirectory(QFileInfo(directory).isDir() ? directory : QDir::homePath());
     process.start(program, {"app-server"});
     setStatus("Подключение к Codex…");
 }
@@ -442,10 +549,6 @@ void Codex::checkAccount() {
             models();
             if (!thread.isEmpty())
                 readThread();
-            if (historyPending) {
-                historyPending = false;
-                showHistory();
-            }
         }
     });
 }
@@ -640,10 +743,11 @@ void Codex::updateAttachments() {
     }
     layout->addStretch();
     attachmentTray->setVisible(!attachments.isEmpty());
+    emit stateChanged();
 }
 
 void Codex::send() {
-    if (!authorized || running || reading)
+    if (!authorized || running || reading || contextMismatch || !QFileInfo(directory).isDir())
         return;
     const auto message = compose->toPlainText();
     if (message.trimmed().isEmpty() && attachments.isEmpty())
@@ -692,11 +796,19 @@ void Codex::send() {
     const bool full = access->currentData().toBool();
     QJsonObject params{{"cwd", directory}, {"approvalPolicy", full ? "never" : "on-request"},
                        {"sandbox", full ? "danger-full-access" : "workspace-write"}, {"approvalsReviewer", "user"}};
+    if (mode == Mode::Assistant)
+        params["developerInstructions"] = QStringLiteral(
+            "Ты помощник файлового менеджера чанда. Отвечай на вопросы о программе и другие вопросы пользователя "
+            "на языке пользователя. Если для ответа о программе нужны точные сведения, прочитай README.md "
+            "или исходники проекта на уровень выше aiassist. По умолчанию обсуждай и объясняй. "
+            "Вноси изменения в файлы только по явной просьбе пользователя.");
     if (!preferredModel.isEmpty())
         params["model"] = preferredModel;
     if (!thread.isEmpty()) {
         params["threadId"] = thread;
         params["excludeTurns"] = true;
+        if (!resumePath.isEmpty())
+            params["path"] = resumePath;
     }
     request(thread.isEmpty() ? "thread/start" : "thread/resume", params,
         [this, content](const QJsonObject &reply, const QString &error) {
@@ -706,8 +818,19 @@ void Codex::send() {
                 setStatus(error);
                 return;
             }
-            thread = text(reply["thread"].toObject(), "id");
+            const auto info = reply["thread"].toObject();
+            const auto id = text(info, "id");
+            if (!thread.isEmpty() && id != thread) {
+                imageFiles.reset();
+                running = stopping = false;
+                setStatus("Codex не смог продолжить выбранный чат.");
+                return;
+            }
+            const bool firstThread = thread.isEmpty() && !id.isEmpty();
+            thread = id;
             resumed = !thread.isEmpty();
+            if (firstThread)
+                emit threadIdentified();
             if (!resumed || stopping) {
                 imageFiles.reset();
                 running = stopping = false;
@@ -817,6 +940,15 @@ void Codex::notification(const QString &method, const QJsonObject &data) {
         const auto outcome = text(completed, "status");
         setStatus(outcome == "interrupted" ? "Запрос остановлен." :
                     outcome == "failed" ? "Ответ не завершён. " + errorText(completed) : "Codex готов.");
+        if (mode == Mode::Assistant && !thread.isEmpty()) {
+            request("thread/read", {{"threadId", thread}, {"includeTurns", false}},
+                [this](const QJsonObject &reply, const QString &error) {
+                    const auto info = reply["thread"].toObject();
+                    const auto path = text(info, "path");
+                    if (error.isEmpty() && text(info, "id") == thread && !path.isEmpty())
+                        emit rolloutAvailable(path);
+                });
+        }
     } else if (method == "turn/started" && running) {
         turn = text(data["turn"].toObject(), "id");
     } else if (method == "serverRequest/resolved") {
@@ -828,7 +960,7 @@ void Codex::notification(const QString &method, const QJsonObject &data) {
     } else if (method == "thread/name/updated") {
         const auto name = text(data, "threadName");
         if (!name.isEmpty())
-            emit titleChanged("Кодекс · " + name.left(42));
+            applyConversationName(tid, name);
     }
 }
 void Codex::serverRequest(const QString &method, const QJsonObject &p, const QJsonValue &id) {
@@ -922,17 +1054,28 @@ void Codex::readThread() {
         [this](const QJsonObject &reply, const QString &error) {
             if (!error.isEmpty()) {
                 reading = false;
-                setStatus(error);
+                const auto backup = QDir(directory).filePath("conversation.jsonl");
+                if (mode == Mode::Assistant && QFileInfo(backup).isFile()) {
+                    resumePath = backup;
+                    setStatus("Сохранённый чат продолжится из копии в aiassist.");
+                } else {
+                    setStatus(error);
+                }
                 return;
             }
             const auto info = reply["thread"].toObject();
-            if (text(info, "id") != thread || QDir(text(info, "cwd")) != QDir(directory)) {
+            if (text(info, "id") != thread || !sameFolder(text(info, "cwd"), directory)) {
                 reading = false;
-                thread.clear();
+                contextMismatch = true;
                 setStatus("Чат недоступен в текущей папке.");
                 return;
             }
-            emit titleChanged("Кодекс · " + chatTitle(info));
+            contextMismatch = false;
+            resumePath.clear();
+            threadName = text(info, "name");
+            emit titleChanged("Кодекс · " + chatTitle(info).left(56));
+            if (mode == Mode::Assistant && !text(info, "path").isEmpty())
+                emit rolloutAvailable(text(info, "path"));
             if (text(info, "historyMode") == "paginated") {
                 historyCursors.clear();
                 readPage({});
@@ -949,6 +1092,7 @@ void Codex::readThread() {
                     transcript = {};
                     restoreMessages(data["thread"].toObject()["turns"].toArray());
                     reading = false;
+                    emit stateChanged();
                     setStatus("Codex готов.");
                 });
         });
@@ -976,6 +1120,7 @@ void Codex::readPage(const QString &cursor) {
             return;
         }
         reading = false;
+        emit stateChanged();
         setStatus(next.isEmpty() ? "Codex готов." : "Codex вернул повторную страницу истории.");
     });
 }
@@ -1013,95 +1158,177 @@ void Codex::restoreMessages(const QJsonArray &turns) {
     render();
 }
 
-void Codex::showHistory() {
-    if (!authorized) {
-        historyPending = true;
+void Codex::showHistory(bool allFolders) {
+    if (history) {
+        history->raise();
+        history->activateWindow();
+        return;
+    }
+    auto *dialog = new CodexHistory(allFolders, allFolders ? window() : this);
+    history = dialog;
+    const auto refresh = [this] { loadHistory(true); };
+    connect(dialog->search, &QLineEdit::returnPressed, this, refresh);
+    connect(dialog->find, &QPushButton::clicked, this, refresh);
+    connect(dialog->scope, &QComboBox::currentIndexChanged, this, refresh);
+    connect(dialog->more, &QPushButton::clicked, this, [this] { loadHistory(false); });
+    connect(dialog->fresh, &QPushButton::clicked, this, [this, dialog] {
+        const bool allFolders = dialog->allFolders;
+        dialog->accept();
+        if (allFolders || !thread.isEmpty() || running)
+            emit openConversation(directory, {});
+        else
+            compose->setFocus();
+    });
+    const auto pick = [this, dialog] {
+        const auto *selected = dialog->list->currentItem();
+        if (!selected)
+            return;
+        const auto row = selected->data(Qt::UserRole).toJsonObject();
+        dialog->accept();
+        emit openConversation(text(row, "cwd"), text(row, "id"));
+    };
+    connect(dialog->list, &QListWidget::itemDoubleClicked, this, pick);
+    connect(dialog->open, &QPushButton::clicked, this, pick);
+    connect(dialog->rename, &QPushButton::clicked, this, [this, dialog] {
+        const auto row = dialog->list->currentItem()->data(Qt::UserRole).toJsonObject();
+        const auto id = text(row, "id");
+        renameConversation(id, text(row, "name"), dialog, [dialog = QPointer(dialog), id](const QString &name) {
+            if (!dialog)
+                return;
+            for (int i = 0; i < dialog->list->count(); ++i) {
+                auto *item = dialog->list->item(i);
+                auto row = item->data(Qt::UserRole).toJsonObject();
+                if (text(row, "id") == id) {
+                    row["name"] = name;
+                    dialog->setRow(item, row);
+                    break;
+                }
+            }
+        });
+    });
+    dialog->show();
+    loadHistory(true);
+}
+
+bool Codex::loadConversation(const QString &id) {
+    if (mode != Mode::Chat || id.isEmpty() || !thread.isEmpty() || running ||
+            !transcript.isEmpty() || !attachments.isEmpty() || !compose->toPlainText().isEmpty())
+        return false;
+    thread = id;
+    if (authorized)
+        readThread();
+    else
+        activate();
+    return true;
+}
+
+void Codex::loadHistory(bool reset) {
+    auto *dialog = history.data();
+    if (!dialog || (!reset && (dialog->loading || dialog->cursor.isEmpty())))
+        return;
+    if (reset) {
+        ++dialog->generation;
+        dialog->list->clear();
+        dialog->cursor.clear();
+        dialog->query = dialog->search->text().trimmed();
+        dialog->ids.clear();
+        dialog->seenCursors.clear();
+        dialog->more->hide();
+    }
+    dialog->status->setText("Загрузка истории…");
+    if (!ready) {
         activate();
         return;
     }
-    loadHistory({}, {});
-}
-
-void Codex::loadHistory(QJsonArray items, const QString &cursor) {
-    QJsonObject params{{"cwd", directory}, {"limit", 50}, {"sortKey", "updated_at"}, {"archived", false},
-                       {"sourceKinds", QJsonArray{"appServer", "vscode", "cli", "exec", "unknown"}}};
-    if (!cursor.isEmpty())
-        params["cursor"] = cursor;
-    request("thread/list", params, [this, items](const QJsonObject &reply, const QString &error) mutable {
+    dialog->loading = true;
+    dialog->more->setEnabled(false);
+    QJsonObject params{{"limit", 50}, {"sortKey", "updated_at"},
+        {"archived", dialog->scope->currentData().toBool()}, {"modelProviders", QJsonArray{}},
+        {"sourceKinds", QJsonArray{"appServer", "vscode", "cli", "exec", "unknown", "subAgent",
+            "subAgentReview", "subAgentCompact", "subAgentThreadSpawn", "subAgentOther"}}};
+    if (!dialog->allFolders)
+        params["cwd"] = directory;
+    if (!dialog->query.isEmpty())
+        params["searchTerm"] = dialog->query;
+    if (!dialog->cursor.isEmpty())
+        params["cursor"] = dialog->cursor;
+    request("thread/list", params, [this, dialog = QPointer(dialog), generation = dialog->generation]
+            (const QJsonObject &reply, const QString &error) {
+        if (!dialog || dialog != history || dialog->generation != generation)
+            return;
+        dialog->loading = false;
+        dialog->more->setEnabled(true);
         if (!error.isEmpty()) {
-            setStatus(error);
+            dialog->status->setText(error);
             return;
         }
-        for (const auto t : reply["data"].toArray()) {
-            const QString cwd = QDir::cleanPath(QDir::fromNativeSeparators(text(t.toObject(), "cwd")));
-#ifdef Q_OS_WIN
-            const bool same = cwd.compare(directory, Qt::CaseInsensitive) == 0;
-#else
-            const bool same = cwd == directory;
-#endif
-            if (same)
-                items.append(t);
+        for (const auto raw : reply["data"].toArray()) {
+            const auto row = raw.toObject();
+            const auto id = text(row, "id");
+            const auto cwd = text(row, "cwd");
+            if (id.isEmpty() || cwd.isEmpty() || dialog->ids.contains(id) ||
+                    (!dialog->allFolders && !sameFolder(cwd, directory)))
+                continue;
+            dialog->ids.insert(id);
+            dialog->setRow(new QListWidgetItem(dialog->list), row);
         }
         const auto next = text(reply, "nextCursor");
-        auto *dialog = new QDialog(this);
-        dialog->setAttribute(Qt::WA_DeleteOnClose);
-        dialog->setWindowTitle("Чаты папки");
-        dialog->resize(570, 380);
-        auto *layout = new QVBoxLayout(dialog);
-        auto *label = new QLabel(directory, dialog);
-        label->setTextFormat(Qt::PlainText);
-        layout->addWidget(label);
-        auto *list = new QListWidget(dialog);
-        layout->addWidget(list, 1);
-        for (const auto row : items) {
-            const auto chat = row.toObject();
-            const auto stamp = chat["updatedAt"].toInteger();
-            auto *item = new QListWidgetItem(chatTitle(chat) + (stamp
-                ? "\n" + QDateTime::fromSecsSinceEpoch(stamp).toString("dd.MM.yyyy HH:mm") : QString{}), list);
-            item->setData(Qt::UserRole, text(chat, "id"));
-        }
-        if (items.isEmpty())
-            layout->addWidget(new QLabel("В этой папке пока нет сохранённых чатов.", dialog));
-        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
-        auto *fresh = buttons->addButton("Новый чат", QDialogButtonBox::ActionRole);
-        auto *open = buttons->addButton("Открыть", QDialogButtonBox::ActionRole);
-        open->setEnabled(false);
-        connect(list, &QListWidget::currentItemChanged, dialog,
-            [open](QListWidgetItem *item) { open->setEnabled(item != nullptr); });
-        if (!next.isEmpty()) {
-            auto *more = buttons->addButton("Загрузить ещё", QDialogButtonBox::ActionRole);
-            connect(more, &QPushButton::clicked, dialog, [this, dialog, items, next] {
-                dialog->close();
-                loadHistory(items, next);
-            });
-        }
-        connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
-        connect(fresh, &QPushButton::clicked, dialog, [this, dialog] {
-            dialog->accept();
-            if (!thread.isEmpty() || running)
-                emit openConversation({});
-            else
-                compose->setFocus();
-        });
-        const auto pick = [this, dialog, list] {
-            if (const auto *item = list->currentItem()) {
-                const auto id = item->data(Qt::UserRole).toString();
-                dialog->accept();
-                if (id.isEmpty() || id == thread)
-                    return;
-                if (thread.isEmpty() && !running && transcript.isEmpty()) {
-                    thread = id;
-                    readThread();
-                } else {
-                    emit openConversation(id);
-                }
-            }
-        };
-        connect(list, &QListWidget::itemDoubleClicked, dialog, pick);
-        connect(open, &QPushButton::clicked, dialog, pick);
-        layout->addWidget(buttons);
-        dialog->show();
+        const bool repeat = !next.isEmpty() && dialog->seenCursors.contains(next);
+        dialog->cursor = repeat ? QString{} : next;
+        dialog->seenCursors.insert(dialog->cursor);
+        dialog->more->setVisible(!dialog->cursor.isEmpty());
+        dialog->status->setText(repeat ? "Codex вернул повторную страницу истории." :
+            dialog->list->count() == 0 ? "Чаты не найдены." : QString{});
     });
+}
+
+void Codex::renameConversation(const QString &id, const QString &name, QWidget *parent,
+                               std::function<void(const QString &)> renamed) {
+    if (!ready || id.isEmpty() || renaming)
+        return;
+    auto *dialog = new QInputDialog(parent);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setObjectName("codexRenameDialog");
+    dialog->setWindowTitle("Переименовать чат");
+    dialog->setLabelText("Название чата");
+    dialog->setTextValue(name);
+    connect(dialog, &QInputDialog::textValueSelected, this,
+        [this, id, parent = QPointer(parent), renamed](const QString &value) {
+            const auto title = value.trimmed();
+            if (title.isEmpty())
+                return;
+            renaming = true;
+            updateControls();
+            request("thread/name/set", {{"threadId", id}, {"name", title}},
+                [this, id, title, parent, renamed](const QJsonObject &, const QString &error) {
+                    renaming = false;
+                    updateControls();
+                    if (!error.isEmpty()) {
+                        if (parent && parent != this)
+                            QMessageBox::warning(parent, "Переименовать чат", error);
+                        else
+                            setStatus(error);
+                        return;
+                    }
+                    applyConversationName(id, title);
+                    emit conversationRenamed(id, title);
+                    if (renamed)
+                        renamed(title);
+                });
+        });
+    dialog->open();
+}
+
+void Codex::applyConversationName(const QString &id, const QString &name) {
+    if (id.isEmpty() || id != thread || threadName == name)
+        return;
+    threadName = name;
+    emit titleChanged("Кодекс · " + threadName.left(56));
+    emit stateChanged();
+}
+
+QString Codex::currentStatus() const {
+    return status->text();
 }
 
 void Codex::addMessage(const QString &role, const QString &message) {
@@ -1125,6 +1352,7 @@ void Codex::render() {
         put("Кодекс", currentText);
     chat->setHtml(html);
     scroll->setValue(bottom ? scroll->maximum() : position);
+    emit stateChanged();
 }
 
 void Codex::updateControls() {
@@ -1132,9 +1360,10 @@ void Codex::updateControls() {
     connectButton->setEnabled(!started || ready);
     connectButton->setText(!loginId.isEmpty() ? "Отменить вход" :
                            ready ? "Войти через ChatGPT" : "Подключить");
-    sendButton->setEnabled(authorized && !running && !reading);
+    sendButton->setEnabled(authorized && !running && !reading && !contextMismatch && QFileInfo(directory).isDir());
     stopButton->setEnabled(running && !stopping);
-    historyButton->setEnabled(authorized);
+    historyButton->setEnabled(true);
+    renameButton->setEnabled(ready && !thread.isEmpty() && !renaming && !contextMismatch);
     access->setEnabled(!running);
     model->setEnabled(!running);
     effort->setEnabled(!running);
@@ -1142,5 +1371,9 @@ void Codex::updateControls() {
 
 void Codex::setStatus(const QString &message) {
     status->setText(message);
+    if (history && !ready) {
+        history->loading = false;
+        history->status->setText(message);
+    }
     updateControls();
 }

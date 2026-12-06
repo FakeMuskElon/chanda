@@ -1,3 +1,4 @@
+#include "assistant.hpp"
 #include "browser.hpp"
 #include "codex.hpp"
 #include "editor.hpp"
@@ -14,13 +15,16 @@
 #include <QToolButton>
 #include <QComboBox>
 #include <QFile>
+#include <QInputDialog>
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QSplitter>
 #include <QTabWidget>
@@ -46,10 +50,14 @@ int mockServer() {
     const auto emitPacket = [](const QJsonObject &obj) {
         std::cout << QJsonDocument(obj).toJson(QJsonDocument::Compact).constData() << std::endl;
     };
+    const bool assistant = QDir::current().dirName() == "assistant-fixture";
+    const auto rollout = QDir::current().filePath("mock-rollout.jsonl");
+    QString threadName;
     for (std::string line; std::getline(std::cin, line);) {
         const auto packet = QJsonDocument::fromJson(QByteArray::fromStdString(line)).object();
         const auto id = packet.value("id");
         const auto method = packet["method"].toString();
+        const auto params = packet["params"].toObject();
         QJsonObject result;
         if (method == "initialized")
             continue;
@@ -57,9 +65,30 @@ int mockServer() {
             result["account"] = QJsonObject{{"type", "chatgpt"}};
         if (method == "model/list")
             result["data"] = QJsonArray{QJsonObject{{"model", "fixture"}, {"isDefault", true}}};
-        if (method == "thread/read")
-            result["thread"] = QJsonObject{{"id", "fixture-thread"}, {"cwd", QDir::currentPath()},
-                                           {"historyMode", "paginated"}};
+        if (method == "thread/read") {
+            result["thread"] = QJsonObject{{"id", params["threadId"]}, {"cwd", QDir::currentPath()},
+                {"historyMode", "paginated"}, {"name", threadName}};
+            if (assistant && QFile::exists(rollout))
+                result["thread"] = QJsonObject{{"id", params["threadId"]}, {"cwd", QDir::currentPath()},
+                    {"historyMode", "paginated"}, {"path", rollout}};
+        }
+        if (method == "thread/list") {
+            const auto other = QString::fromUtf8(qgetenv("CHANDA_TEST_OTHER_CHAT"));
+            const bool archived = params["archived"].toBool();
+            const bool next = params.contains("cursor") || params.contains("searchTerm");
+            const QJsonObject row = archived ? QJsonObject{{"id", "archived-chat"}, {"cwd", other}, {"name", "Архивный чат"}} :
+                next ? QJsonObject{{"id", "other-chat"}, {"cwd", other}, {"name", "Другой проект"}} :
+                       QJsonObject{{"id", "first-chat"}, {"cwd", other}, {"name", "Первый чат"}};
+            if (row["name"].toString().contains(params["searchTerm"].toString(), Qt::CaseInsensitive))
+                result["data"] = QJsonArray{row};
+            if (!next && !archived && !params.contains("searchTerm"))
+                result["nextCursor"] = "page-2";
+        }
+        if (method == "thread/name/set") {
+            threadName = params["name"].toString();
+            if (params["threadId"] != "other-chat" || threadName != "Новое название")
+                return 7;
+        }
         if (method == "thread/turns/list") {
             const bool first = !packet["params"].toObject().contains("cursor");
             const auto item = QJsonObject{{"type", "agentMessage"}, {"text", first ? "Начало" : "Конец"}};
@@ -68,13 +97,22 @@ int mockServer() {
                 result["nextCursor"] = "page-2";
         }
         if (method == "thread/start" || method == "thread/resume") {
-            const auto params = packet["params"].toObject();
             if (params["sandbox"] != "danger-full-access" || params["approvalPolicy"] != "never")
                 return 3;
-            result["thread"] = QJsonObject{{"id", "fixture-thread"}};
+            if (assistant && (!params["developerInstructions"].toString().contains("чанда") ||
+                             (method == "thread/resume" && params["threadId"] != "assistant-thread")))
+                return 8;
+            result["thread"] = QJsonObject{{"id", assistant ? "assistant-thread" : "fixture-thread"}};
         }
-        if (method == "turn/start") {
-            const auto params = packet["params"].toObject();
+        if (method == "turn/start" && assistant) {
+            const auto content = params["input"].toArray();
+            if (params["threadId"] != "assistant-thread" || content.size() != 1 ||
+                    !content.first().toObject()["text"].toString().startsWith("Вопрос"))
+                return 9;
+            if (!put(rollout, "{\"fixture\":true}\n"))
+                return 10;
+            result["turn"] = QJsonObject{{"id", "fixture-turn"}};
+        } else if (method == "turn/start") {
             const auto content = params["input"].toArray();
             const auto first = content.at(0).toObject();
             const bool imageOnly = first["type"] == "localImage";
@@ -95,7 +133,7 @@ int mockServer() {
         if (!id.isUndefined())
             emitPacket({{"id", id}, {"result", result}});
         const auto notify = [&](const QString &event, QJsonObject params) {
-            params["threadId"] = "fixture-thread";
+            params["threadId"] = assistant ? "assistant-thread" : "fixture-thread";
             emitPacket({{"method", event}, {"params", params}});
         };
         if (method == "turn/start") {
@@ -558,6 +596,110 @@ private slots:
         QVERIFY(history->toPlainText().contains("Начало"));
         QCOMPARE(restored.state()["messages"].toArray().size(), 2);
         qunsetenv("LISTVA_CODEX_EXE");
+    }
+    void quickCodexHistory() {
+        qputenv("LISTVA_CODEX_EXE", QApplication::applicationFilePath().toUtf8());
+        const auto other = tmp.filePath("другой-проект");
+        QVERIFY(QDir().mkpath(other));
+        qputenv("CHANDA_TEST_OTHER_CHAT", other.toUtf8());
+        const auto reset = qScopeGuard([] {
+            qunsetenv("LISTVA_CODEX_EXE");
+            qunsetenv("CHANDA_TEST_OTHER_CHAT");
+        });
+        const auto button = [](QWidget *parent, const QString &title) -> QPushButton * {
+            for (auto *item : parent->findChildren<QPushButton *>())
+                if (item->text() == title)
+                    return item;
+            return nullptr;
+        };
+        Window window(tmp.path());
+        window.show();
+        auto *quick = window.findChild<QToolButton *>("quickCodex");
+        QVERIFY(quick && window.findChild<QToolButton *>("helpButton"));
+        quick->click();
+        auto *history = window.findChild<QDialog *>("codexHistory");
+        QVERIFY(history);
+        auto *list = history->findChild<QListWidget *>("codexHistoryList");
+        auto *search = history->findChild<QLineEdit *>("codexHistorySearch");
+        auto *scope = history->findChild<QComboBox *>();
+        QVERIFY(list && search && scope);
+        QTRY_COMPARE(list->count(), 1);
+        QVERIFY(list->item(0)->text().contains("Первый чат"));
+        auto *more = button(history, "Загрузить ещё");
+        QVERIFY(more && more->isVisible());
+        more->click();
+        QTRY_COMPARE(list->count(), 2);
+        scope->setCurrentIndex(1);
+        QTRY_COMPARE(list->count(), 1);
+        QVERIFY(list->item(0)->text().contains("Архивный чат"));
+        scope->setCurrentIndex(0);
+        search->setText("Другой");
+        QTest::keyClick(search, Qt::Key_Return);
+        QTRY_COMPARE(list->count(), 1);
+        QVERIFY(list->item(0)->text().contains("Другой проект"));
+        list->setCurrentRow(0);
+        button(history, "Открыть")->click();
+        auto *tabs = window.findChild<QTabWidget *>("mainTabs");
+        auto *chat = qobject_cast<Codex *>(tabs->currentWidget());
+        QVERIFY(chat);
+        QCOMPARE(chat->threadId(), "other-chat");
+        QCOMPARE(chat->folder(), other);
+        auto *rename = chat->findChild<QPushButton *>("codexRename");
+        QVERIFY(rename);
+        QTRY_VERIFY(rename->isEnabled());
+        rename->click();
+        auto *input = chat->findChild<QInputDialog *>("codexRenameDialog");
+        QVERIFY(input);
+        input->setTextValue("Новое название");
+        input->accept();
+        QTRY_VERIFY(tabs->tabText(tabs->currentIndex()).contains("Новое название"));
+    }
+
+    void assistantChat() {
+        qputenv("LISTVA_CODEX_EXE", QApplication::applicationFilePath().toUtf8());
+        const auto reset = qScopeGuard([] { qunsetenv("LISTVA_CODEX_EXE"); });
+        const auto folder = tmp.filePath("assistant-fixture");
+        const auto stateFile = QDir(folder).filePath("chat.json");
+        {
+            AssistantDialog dialog(folder, nullptr);
+            QVERIFY(dialog.error().isEmpty());
+            AssistantDialog alreadyOpen(folder, nullptr);
+            QVERIFY(!alreadyOpen.error().isEmpty());
+            dialog.showChat();
+            auto *chat = dialog.findChild<Codex *>();
+            auto *character = dialog.findChild<QComboBox *>("assistantCharacter");
+            QVERIFY(chat && character);
+            QCOMPARE(character->currentText(), "Скрепка");
+            auto *prompt = chat->findChild<QPlainTextEdit *>("codexInput");
+            auto *log = chat->findChild<QTextBrowser *>("codexTranscript");
+            QTRY_COMPARE(chat->currentStatus(), "Codex готов.");
+            prompt->setPlainText("Вопрос о чанда");
+            QTest::keyClick(prompt, Qt::Key_Return);
+            QTRY_VERIFY(log->toPlainText().contains("Проверка связи"));
+            const auto copy = QDir(folder).filePath("conversation.jsonl");
+            QTRY_COMPARE(get(copy), QByteArray("{\"fixture\":true}\n"));
+            character->setCurrentIndex(1);
+            dialog.close();
+            QCOMPARE(chat->threadId(), "assistant-thread");
+        }
+        const auto saved = QJsonDocument::fromJson(get(stateFile)).object();
+        QCOMPARE(saved["character"].toString(), "einstein");
+        QCOMPARE(saved["thread"].toString(), "assistant-thread");
+        QVERIFY(saved["messages"].toArray().size() == 2);
+        AssistantDialog restored(folder, nullptr);
+        QVERIFY(restored.error().isEmpty());
+        restored.showChat();
+        auto *chat = restored.findChild<Codex *>();
+        QVERIFY(chat);
+        QCOMPARE(chat->threadId(), "assistant-thread");
+        QCOMPARE(restored.findChild<QComboBox *>("assistantCharacter")->currentText(), "Эйнштейн");
+        auto *prompt = chat->findChild<QPlainTextEdit *>("codexInput");
+        auto *log = chat->findChild<QTextBrowser *>("codexTranscript");
+        QTRY_VERIFY(log->toPlainText().contains("Конец"));
+        prompt->setPlainText("Вопрос после перезапуска");
+        QTest::keyClick(prompt, Qt::Key_Return);
+        QTRY_VERIFY(log->toPlainText().contains("Проверка связи"));
+        QCOMPARE(chat->threadId(), "assistant-thread");
     }
     void installedCodex() {
         if (!qEnvironmentVariableIsSet("LISTVA_CHECK_INSTALLED_CODEX"))

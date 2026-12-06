@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Chanda VERSION 1.0.1 LANGUAGES C CXX)
+project(Chanda VERSION 1.1.0 LANGUAGES C CXX)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Concurrent Svg)
 qt_standard_project_setup()
@@ -8,7 +8,7 @@ add_library(miniz STATIC third_party/miniz/miniz.c)
 target_include_directories(miniz PUBLIC third_party/miniz)
 set_target_properties(miniz PROPERTIES AUTOMOC OFF AUTOUIC OFF)
 
-add_library(listva_core STATIC src/window.cpp src/appearance.cpp src/legacy.cpp src/browser.cpp src/files.cpp src/codex.cpp src/editor.cpp)
+add_library(listva_core STATIC src/window.cpp src/appearance.cpp src/legacy.cpp src/browser.cpp src/files.cpp src/codex.cpp src/editor.cpp src/assistant.cpp)
 target_include_directories(listva_core PUBLIC src)
 target_compile_features(listva_core PUBLIC cxx_std_20)
 target_link_libraries(listva_core PUBLIC Qt6::Widgets Qt6::Concurrent PRIVATE Qt6::Svg miniz)

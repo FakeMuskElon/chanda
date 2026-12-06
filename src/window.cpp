@@ -1,5 +1,6 @@
 #include "window.hpp"
 #include "appearance.hpp"
+#include "assistant.hpp"
 #include "browser.hpp"
 #include "codex.hpp"
 #include "editor.hpp"
@@ -147,6 +148,13 @@ Window::Window(const QString &initial)
     drives->setMaximumHeight(qBound(30, drives->count() * 30, 130));
     stack->addWidget(heading("Быстрый доступ", side));
     stack->addWidget(places);
+    codexHistoryButton = new QToolButton(side);
+    codexHistoryButton->setObjectName("quickCodex");
+    codexHistoryButton->setText("Codex");
+    codexHistoryButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    codexHistoryButton->setToolTip("Открыть историю чатов Codex");
+    stack->addWidget(codexHistoryButton, 0, Qt::AlignLeft);
+    connect(codexHistoryButton, &QToolButton::clicked, this, &Window::showCodexHistory);
     stack->addSpacing(8);
     stack->addWidget(heading("Избранное", side));
     auto *pinButton = new QToolButton(side);
@@ -159,8 +167,18 @@ Window::Window(const QString &initial)
     auto *settingsButton = new QToolButton(side);
     settingsButton->setObjectName("settingsButton");
     settingsButton->setText("Настройки");
-    stack->addWidget(settingsButton, 0, Qt::AlignLeft);
+    auto *help = new QToolButton(side);
+    help->setObjectName("helpButton");
+    help->setText("?");
+    help->setAccessibleName("Помощь");
+    help->setToolTip("Открыть помощника чанды");
+    auto *bottom = new QHBoxLayout;
+    bottom->addWidget(settingsButton);
+    bottom->addWidget(help);
+    bottom->addStretch();
+    stack->addLayout(bottom);
     connect(settingsButton, &QToolButton::clicked, this, &Window::openSettings);
+    connect(help, &QToolButton::clicked, this, &Window::showAssistant);
     connect(pinButton, &QToolButton::clicked, this, [this] {
         if (auto *browser = qobject_cast<Browser *>(tabs->currentWidget()))
             pin(browser->folder());
@@ -281,6 +299,7 @@ void Window::applyTheme() {
     navigation->setProperty("matrixRain", themeId == "matrix");
     navigation->update();
     navigationToggle->setIcon(Appearance::icon(Appearance::Icon::Sidebar));
+    codexHistoryButton->setIcon(Appearance::icon(Appearance::Icon::Codex));
     for (int i = 0; i < tabs->count(); ++i)
         if (auto *browser = qobject_cast<Browser *>(tabs->widget(i)))
             browser->updateToolbarIcons();
@@ -371,34 +390,88 @@ void Window::addBrowser(const QString &path, const QJsonObject &state) {
 void Window::addCodex(const QString &path, const QJsonObject &state) {
     auto *codex = new Codex(path, state, tabs);
     connect(codex, &Codex::titleChanged, this,
-        [this, codex](const QString &title) { tabs->setTabText(tabs->indexOf(codex), title); });
-    connect(codex, &Codex::openConversation, this, [this, path](const QString &thread) {
+        [this, codex](const QString &title) { tabs->setTabText(tabs->indexOf(codex), tabLabel(title)); });
+    connect(codex, &Codex::conversationRenamed, this, &Window::syncChatName);
+    connect(codex, &Codex::openConversation, this, [this](const QString &path, const QString &thread) {
         if (thread.isEmpty())
             addCodex(path);
         else
             openCodex(path, thread);
     });
     const auto base = QFileInfo(path).fileName();
-    tabs->setCurrentIndex(tabs->addTab(codex, "Кодекс · " + (base.isEmpty() ? path : base)));
+    const auto name = state["name"].toString();
+    tabs->setCurrentIndex(tabs->addTab(codex, tabLabel("Кодекс · " +
+        (name.isEmpty() ? (base.isEmpty() ? path : base) : name.left(56)))));
 }
 
 void Window::openCodex(const QString &path, const QString &thread) {
-    if (!QFileInfo(path).isDir()) {
+    const auto folder = QDir::cleanPath(QDir::fromNativeSeparators(path));
+    if (AssistantDialog::ownsThread(folder, thread)) {
+        showAssistant();
+        return;
+    }
+    if (thread.isEmpty() && !QFileInfo(folder).isDir()) {
         status("Рабочая папка Codex недоступна.");
         return;
     }
     for (int i = 0; i < tabs->count(); ++i) {
         auto *chat = qobject_cast<Codex *>(tabs->widget(i));
-        if (chat && chat->folder() == path && (thread.isEmpty() || chat->threadId() == thread)) {
+        if (chat && (thread.isEmpty() ? QDir(chat->folder()) == QDir(folder) : chat->threadId() == thread)) {
             tabs->setCurrentIndex(i);
             if (thread.isEmpty())
                 chat->showHistory();
             return;
         }
     }
-    addCodex(path, {{"thread", thread}});
+    if (auto *chat = qobject_cast<Codex *>(tabs->currentWidget()); chat && QDir(chat->folder()) == QDir(folder) &&
+            chat->loadConversation(thread))
+        return;
+    addCodex(folder, {{"thread", thread}});
     if (thread.isEmpty())
         qobject_cast<Codex *>(tabs->currentWidget())->showHistory();
+    else if (!QFileInfo(folder).isDir())
+        status("Рабочая папка недоступна. Этот чат открыт для чтения.");
+}
+
+void Window::showCodexHistory() {
+    if (!historyClient) {
+        historyClient = new Codex(QDir::homePath(), {}, this, Codex::Mode::History);
+        historyClient->hide();
+        connect(historyClient, &Codex::conversationRenamed, this, &Window::syncChatName);
+        connect(historyClient, &Codex::openConversation, this, [this](const QString &path, const QString &thread) {
+            if (!thread.isEmpty()) {
+                openCodex(path, thread);
+                return;
+            }
+            if (const auto *browser = qobject_cast<Browser *>(tabs->currentWidget()))
+                addCodex(QFileInfo(browser->folder()).isDir() ? browser->folder() : QDir::homePath());
+            else if (const auto *codex = qobject_cast<Codex *>(tabs->currentWidget());
+                     codex && QFileInfo(codex->folder()).isDir())
+                addCodex(codex->folder());
+            else
+                addCodex(path);
+        });
+    }
+    historyClient->showHistory(true);
+}
+
+void Window::showAssistant() {
+    if (!assistant) {
+        auto *dialog = new AssistantDialog(AssistantDialog::workspace(), this);
+        if (!dialog->error().isEmpty()) {
+            status(dialog->error());
+            delete dialog;
+            return;
+        }
+        assistant = dialog;
+    }
+    assistant->showChat();
+}
+
+void Window::syncChatName(const QString &id, const QString &name) {
+    for (int i = 0; i < tabs->count(); ++i)
+        if (auto *chat = qobject_cast<Codex *>(tabs->widget(i)))
+            chat->applyConversationName(id, name);
 }
 
 void Window::openTextFile(const QString &path) {
@@ -486,7 +559,8 @@ void Window::restore(const QString &initial) {
         const auto kind = page["kind"].toString();
         if (kind == "files")
             addBrowser({}, page);
-        else if (kind == "codex" && QFileInfo(page["folder"].toString()).isDir())
+        else if (kind == "codex" && !page["folder"].toString().isEmpty() &&
+                 (QFileInfo(page["folder"].toString()).isDir() || !page["thread"].toString().isEmpty()))
             addCodex(page["folder"].toString(), page);
         else if (kind == "editor" && QFileInfo(page["path"].toString()).isFile())
             addEditor(page["path"].toString(), true);
@@ -537,6 +611,8 @@ void Window::closeEvent(QCloseEvent *event) {
         }
     }
     tabs->setCurrentWidget(active);
+    if (assistant)
+        assistant->save();
     save();
     QMainWindow::closeEvent(event);
 }

@@ -12,6 +12,7 @@ class QTabWidget;
 class QToolButton;
 class Browser;
 class Codex;
+class AssistantDialog;
 
 class Window final : public QMainWindow {
     Q_OBJECT
@@ -34,6 +35,9 @@ private:
     void updateFavorites();
     void closeTab(int index);
     void openSettings();
+    void showCodexHistory();
+    void showAssistant();
+    void syncChatName(const QString &id, const QString &name);
     void setNavigationVisible(bool visible);
     void applyTheme();
     void save();
@@ -43,6 +47,9 @@ private:
     QSplitter *layout = nullptr;
     QTabWidget *tabs = nullptr;
     QToolButton *navigationToggle = nullptr;
+    QToolButton *codexHistoryButton = nullptr;
+    Codex *historyClient = nullptr;
+    AssistantDialog *assistant = nullptr;
     QListWidget *favorites = nullptr;
     QStringList favoritePaths;
     QString themeId;

@@ -4,6 +4,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QProcess>
+#include <QPointer>
 #include <QSet>
 #include <QWidget>
 #include <functional>
@@ -20,20 +21,30 @@ class QPlainTextEdit;
 class QPushButton;
 class QSplitter;
 class QTextBrowser;
+class CodexHistory;
 
 class Codex final : public QWidget {
     Q_OBJECT
 public:
-    Codex(const QString &folder, const QJsonObject &state, QWidget *parent = nullptr);
+    enum class Mode { Chat, Assistant, History };
+    Codex(const QString &folder, const QJsonObject &state, QWidget *parent = nullptr, Mode mode = Mode::Chat);
     ~Codex() override;
     QString folder() const { return directory; }
     QString threadId() const { return thread; }
+    bool readingHistory() const { return reading; }
     QJsonObject state() const;
     void activate();
-    void showHistory();
+    void showHistory(bool allFolders = false);
+    bool loadConversation(const QString &id);
+    void applyConversationName(const QString &id, const QString &name);
+    QString currentStatus() const;
 
 signals:
-    void openConversation(const QString &thread);
+    void openConversation(const QString &folder, const QString &thread);
+    void conversationRenamed(const QString &id, const QString &name);
+    void threadIdentified();
+    void stateChanged();
+    void rolloutAvailable(const QString &path);
     void titleChanged(const QString &title);
 
 protected:
@@ -60,20 +71,24 @@ private:
     void addImage(QImage image);
     void updateAttachments();
     void startTurn(const QJsonArray &content);
-    void loadHistory(QJsonArray items, const QString &cursor);
+    void loadHistory(bool reset);
+    void renameConversation(const QString &id, const QString &name, QWidget *parent,
+                            std::function<void(const QString &)> renamed = {});
     void addMessage(const QString &role, const QString &text);
     void render();
     void updateControls();
     void checkAccount();
     void setStatus(const QString &text);
 
-    QString directory, thread, turn, loginId, preferredModel, preferredEffort;
+    const Mode mode;
+    QString directory, thread, threadName, turn, loginId, preferredModel, preferredEffort, resumePath;
+    QPointer<CodexHistory> history;
     QProcess process;
     QByteArray input;
     QHash<int, Reply> pending;
     int nextId = 0;
     bool ready = false, running = false, authorized = false, resumed = false, started = false;
-    bool historyPending = false, stopping = false, reading = false;
+    bool stopping = false, reading = false, renaming = false, contextMismatch = false;
     QSet<QString> historyCursors;
 #ifdef Q_OS_WIN
     void *jobHandle = nullptr;
@@ -94,5 +109,5 @@ private:
     QPlainTextEdit *compose = nullptr, *activity = nullptr;
     QLabel *status = nullptr;
     QPushButton *connectButton = nullptr, *sendButton = nullptr, *stopButton = nullptr;
-    QPushButton *historyButton = nullptr;
+    QPushButton *historyButton = nullptr, *renameButton = nullptr;
 };

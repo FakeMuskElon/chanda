@@ -3,3 +3,5 @@
 /.qt/
 /Chanda.lnk
 /CMakeUserPresets.json
+/aiassist/*
+!/aiassist/README.md
