@@ -1,4 +1,5 @@
 #include "assistant.hpp"
+#include "assistant_mascot.hpp"
 #include "browser.hpp"
 #include "codex.hpp"
 #include "editor.hpp"
@@ -9,6 +10,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QClipboard>
+#include <QCheckBox>
 #include <QDropEvent>
 #include <QDialog>
 #include <QMimeData>
@@ -22,6 +24,7 @@
 #include <QListWidget>
 #include <QMenu>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScopeGuard>
@@ -660,6 +663,7 @@ private slots:
         const auto reset = qScopeGuard([] { qunsetenv("LISTVA_CODEX_EXE"); });
         const auto folder = tmp.filePath("assistant-fixture");
         const auto stateFile = QDir(folder).filePath("chat.json");
+        QPoint clipPosition;
         {
             AssistantDialog dialog(folder, nullptr);
             QVERIFY(dialog.error().isEmpty());
@@ -670,21 +674,61 @@ private slots:
             auto *character = dialog.findChild<QComboBox *>("assistantCharacter");
             QVERIFY(chat && character);
             QCOMPARE(character->currentText(), "Скрепка");
+            auto *showClip = dialog.findChild<QCheckBox *>("showAssistantMascot");
+            QVERIFY(showClip && showClip->isChecked());
+            AssistantMascot *mascot = nullptr;
+            for (auto *widget : QApplication::topLevelWidgets())
+                if (auto *clip = qobject_cast<AssistantMascot *>(widget))
+                    mascot = clip;
+            QVERIFY(mascot && mascot->isVisible());
+            QVERIFY(mascot->windowFlags().testFlag(Qt::WindowStaysOnTopHint));
+            const auto still = mascot->grab().toImage();
+            QTRY_VERIFY(still != mascot->grab().toImage());
             auto *prompt = chat->findChild<QPlainTextEdit *>("codexInput");
             auto *log = chat->findChild<QTextBrowser *>("codexTranscript");
+            QSignalSpy responding(chat, &Codex::respondingChanged);
             QTRY_COMPARE(chat->currentStatus(), "Codex готов.");
             prompt->setPlainText("Вопрос о чанда");
             QTest::keyClick(prompt, Qt::Key_Return);
             QTRY_VERIFY(log->toPlainText().contains("Проверка связи"));
+            QTRY_COMPARE(responding.size(), 2);
+            QVERIFY(responding.at(0).at(0).toBool());
+            QVERIFY(!responding.at(1).at(0).toBool());
             const auto copy = QDir(folder).filePath("conversation.jsonl");
             QTRY_COMPARE(get(copy), QByteArray("{\"fixture\":true}\n"));
+            dialog.close();
+            QVERIFY(!dialog.isVisible() && mascot->isVisible());
+            const auto before = mascot->pos();
+            const auto center = mascot->rect().center();
+            const QPoint offset(-80, -55);
+            const auto sendMouse = [mascot](QEvent::Type type, QPoint local, QPoint global, Qt::MouseButton button,
+                                            Qt::MouseButtons buttons) {
+                QMouseEvent event(type, local, global, button, buttons, Qt::NoModifier);
+                QApplication::sendEvent(mascot, &event);
+            };
+            const auto global = mascot->mapToGlobal(center);
+            sendMouse(QEvent::MouseButtonPress, center, global, Qt::LeftButton, Qt::LeftButton);
+            sendMouse(QEvent::MouseMove, center + offset, global + offset, Qt::NoButton, Qt::LeftButton);
+            sendMouse(QEvent::MouseButtonRelease, center, global + offset, Qt::LeftButton, Qt::NoButton);
+            clipPosition = mascot->pos();
+            QCOMPARE(clipPosition, before + offset);
+            QVERIFY(!dialog.isVisible());
+            QTest::mouseClick(mascot, Qt::LeftButton, {}, center);
+            QTRY_VERIFY(dialog.isVisible());
+            QCOMPARE(chat->threadId(), "assistant-thread");
+            showClip->setChecked(false);
+            QVERIFY(!mascot->isVisible());
+            showClip->setChecked(true);
+            QVERIFY(mascot->isVisible());
             character->setCurrentIndex(1);
+            QVERIFY(!mascot->isVisible());
             dialog.close();
             QCOMPARE(chat->threadId(), "assistant-thread");
         }
         const auto saved = QJsonDocument::fromJson(get(stateFile)).object();
         QCOMPARE(saved["character"].toString(), "einstein");
         QCOMPARE(saved["thread"].toString(), "assistant-thread");
+        QCOMPARE(saved["clipPosition"].toArray(), (QJsonArray{clipPosition.x(), clipPosition.y()}));
         QVERIFY(saved["messages"].toArray().size() == 2);
         AssistantDialog restored(folder, nullptr);
         QVERIFY(restored.error().isEmpty());

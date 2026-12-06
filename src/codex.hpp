@@ -43,6 +43,7 @@ signals:
     void openConversation(const QString &folder, const QString &thread);
     void conversationRenamed(const QString &id, const QString &name);
     void threadIdentified();
+    void respondingChanged(bool active);
     void stateChanged();
     void rolloutAvailable(const QString &path);
     void titleChanged(const QString &title);
@@ -76,6 +77,7 @@ private:
                             std::function<void(const QString &)> renamed = {});
     void addMessage(const QString &role, const QString &text);
     void render();
+    void setRunning(bool active);
     void updateControls();
     void checkAccount();
     void setStatus(const QString &text);

@@ -612,7 +612,7 @@ void Window::closeEvent(QCloseEvent *event) {
     }
     tabs->setCurrentWidget(active);
     if (assistant)
-        assistant->save();
+        assistant->dismiss();
     save();
     QMainWindow::closeEvent(event);
 }

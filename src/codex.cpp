@@ -321,6 +321,8 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
     auto *prompt = new PromptEdit(body);
     prompt->attach = [this](const QMimeData &data) { return attachImages(data); };
     compose = prompt;
+    if (mode == Mode::Assistant)
+        setFocusProxy(compose);
     compose->setObjectName("codexInput");
     compose->setMaximumHeight(100);
     compose->setPlaceholderText(mode == Mode::Assistant ? "Задайте вопрос…" :
@@ -436,7 +438,8 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
         if (jobHandle)
             CloseHandle(std::exchange(jobHandle, nullptr));
 #endif
-        started = ready = running = stopping = authorized = resumed = reading = renaming = false;
+        started = ready = stopping = authorized = resumed = reading = renaming = false;
+        setRunning(false);
         currentItem.clear();
         turn.clear();
         imageFiles.reset();
@@ -783,7 +786,7 @@ void Codex::send() {
     commandContext.clear();
     transcript.append(QJsonObject{{"role", "Вы"}, {"text", shown}, {"prompt", message}});
     render();
-    running = true;
+    setRunning(true);
     stopping = false;
     setStatus("Codex готовит ответ…");
     auto settings = prefs();
@@ -814,7 +817,8 @@ void Codex::send() {
         [this, content](const QJsonObject &reply, const QString &error) {
             if (!error.isEmpty()) {
                 imageFiles.reset();
-                running = stopping = false;
+                stopping = false;
+                setRunning(false);
                 setStatus(error);
                 return;
             }
@@ -822,7 +826,8 @@ void Codex::send() {
             const auto id = text(info, "id");
             if (!thread.isEmpty() && id != thread) {
                 imageFiles.reset();
-                running = stopping = false;
+                stopping = false;
+                setRunning(false);
                 setStatus("Codex не смог продолжить выбранный чат.");
                 return;
             }
@@ -833,7 +838,8 @@ void Codex::send() {
                 emit threadIdentified();
             if (!resumed || stopping) {
                 imageFiles.reset();
-                running = stopping = false;
+                stopping = false;
+                setRunning(false);
                 setStatus(resumed ? "Запрос остановлен." : "Codex не вернул идентификатор чата.");
                 return;
             }
@@ -856,7 +862,8 @@ void Codex::startTurn(const QJsonArray &content) {
     request("turn/start", params, [this](const QJsonObject &reply, const QString &error) {
         if (!error.isEmpty()) {
             imageFiles.reset();
-            running = stopping = false;
+            stopping = false;
+            setRunning(false);
             setStatus(error);
             return;
         }
@@ -935,7 +942,8 @@ void Codex::notification(const QString &method, const QJsonObject &data) {
         currentItem.clear();
         turn.clear();
         imageFiles.reset();
-        running = stopping = false;
+        stopping = false;
+        setRunning(false);
         const auto completed = data["turn"].toObject();
         const auto outcome = text(completed, "status");
         setStatus(outcome == "interrupted" ? "Запрос остановлен." :
@@ -1353,6 +1361,13 @@ void Codex::render() {
     chat->setHtml(html);
     scroll->setValue(bottom ? scroll->maximum() : position);
     emit stateChanged();
+}
+
+void Codex::setRunning(bool active) {
+    if (running == active)
+        return;
+    running = active;
+    emit respondingChanged(active);
 }
 
 void Codex::updateControls() {

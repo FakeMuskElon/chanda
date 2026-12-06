@@ -1,6 +1,8 @@
 #include "assistant.hpp"
+#include "assistant_mascot.hpp"
 #include "codex.hpp"
 
+#include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QCoreApplication>
@@ -36,12 +38,12 @@ protected:
         p.setRenderHint(QPainter::Antialiasing);
         p.translate(4, 4);
         p.setPen(Qt::NoPen);
-        p.setBrush(professor ? QColor("#efcfac") : QColor("#41386d"));
+        p.setBrush(professor ? QColor("#efcfac") : QColor("#ddd9ee"));
         p.drawRoundedRect(QRectF(0, 0, 64, 64), 20, 20);
         if (professor)
             drawProfessor(p);
         else
-            drawClip(p);
+            AssistantMascot::drawPortrait(p, QRectF(2, 1, 60, 62));
     }
 
     void mousePressEvent(QMouseEvent *event) override {
@@ -60,32 +62,6 @@ protected:
     void mouseReleaseEvent(QMouseEvent *) override { dragging = false; }
 
 private:
-    static void drawClip(QPainter &p) {
-        QPainterPath wire(QPointF(41, 46));
-        wire.lineTo(41, 18);
-        wire.cubicTo(41, 5, 23, 5, 23, 18);
-        wire.lineTo(23, 45);
-        wire.cubicTo(23, 56, 35, 56, 35, 45);
-        wire.lineTo(35, 21);
-        wire.cubicTo(35, 16, 29, 16, 29, 21);
-        wire.lineTo(29, 43);
-        p.setBrush(Qt::NoBrush);
-        p.setPen(QPen(QColor("#19162f"), 8, Qt::SolidLine, Qt::RoundCap));
-        p.drawPath(wire);
-        p.setPen(QPen(QColor("#e4c6ff"), 5, Qt::SolidLine, Qt::RoundCap));
-        p.drawPath(wire);
-        p.setPen(Qt::NoPen);
-        p.setBrush(QColor("#ffffff"));
-        p.drawEllipse(QRectF(20, 23, 12, 14));
-        p.drawEllipse(QRectF(33, 23, 12, 14));
-        p.setBrush(QColor("#211933"));
-        p.drawEllipse(QRectF(25, 27, 4, 6));
-        p.drawEllipse(QRectF(38, 27, 4, 6));
-        p.setBrush(QColor("#ffd680"));
-        p.drawEllipse(QRectF(49, 18, 5, 5));
-        p.drawEllipse(QRectF(12, 41, 4, 4));
-    }
-
     static void drawProfessor(QPainter &p) {
         QPainterPath hair(QPointF(13, 30));
         hair.cubicTo(6, 25, 17, 18, 12, 12);
@@ -161,6 +137,9 @@ AssistantDialog::AssistantDialog(const QString &folder, QWidget *parent)
     character->addItem("Скрепка", "clip");
     character->addItem("Эйнштейн", "einstein");
     header->addWidget(character);
+    showClip = new QCheckBox("Скрепка на экране", this);
+    showClip->setObjectName("showAssistantMascot");
+    header->addWidget(showClip);
     header->addStretch();
     layout->addLayout(header);
     warning = new QLabel(this);
@@ -182,30 +161,65 @@ AssistantDialog::AssistantDialog(const QString &folder, QWidget *parent)
     }
     character->setCurrentIndex(qMax(0, character->findData(saved["character"].toString())));
     portrait->setProfessor(character->currentIndex() == 1);
+    showClip->setVisible(character->currentIndex() == 0);
+    showClip->setChecked(saved["showClip"].toBool(true));
     restoreGeometry(QByteArray::fromBase64(saved["geometry"].toString().toLatin1()));
     chat = new Codex(directory.absolutePath(), saved, this, Codex::Mode::Assistant);
     layout->addWidget(chat, 1);
+    mascot = std::make_unique<AssistantMascot>();
+    const auto position = saved["clipPosition"].toArray();
+    if (position.size() == 2 && position[0].isDouble() && position[1].isDouble())
+        mascot->restorePosition(QPoint(position[0].toInt(), position[1].toInt()));
     autosave = new QTimer(this);
     autosave->setInterval(300);
     autosave->setSingleShot(true);
     connect(autosave, &QTimer::timeout, this, &AssistantDialog::save);
-    connect(chat, &Codex::stateChanged, this, [this] {
-        if (!autosave->isActive())
-            autosave->start();
-    });
+    connect(chat, &Codex::stateChanged, this, &AssistantDialog::queueSave);
     connect(chat, &Codex::threadIdentified, this, &AssistantDialog::save);
     connect(chat, &Codex::rolloutAvailable, this, &AssistantDialog::copyRollout);
+    connect(chat, &Codex::respondingChanged, mascot.get(), &AssistantMascot::setResponding);
+    connect(mascot.get(), &AssistantMascot::chatRequested, this, &AssistantDialog::showChat);
+    connect(mascot.get(), &AssistantMascot::hideRequested, showClip, [this] { showClip->setChecked(false); });
+    connect(mascot.get(), &AssistantMascot::positionChanged, this, &AssistantDialog::queueSave);
+    connect(showClip, &QCheckBox::toggled, this, [this] {
+        updateMascot();
+        save();
+    });
     connect(character, &QComboBox::currentIndexChanged, this, [this, portrait](int index) {
         portrait->setProfessor(index == 1);
+        showClip->setVisible(index == 0);
+        updateMascot();
         save();
     });
 }
 
+AssistantDialog::~AssistantDialog() = default;
+
 void AssistantDialog::showChat() {
     show();
+    updateMascot();
     raise();
     activateWindow();
     chat->activate();
+    chat->setFocus();
+}
+
+void AssistantDialog::dismiss() {
+    save();
+    mascot->hide();
+    hide();
+}
+
+void AssistantDialog::queueSave() {
+    if (!autosave->isActive())
+        autosave->start();
+}
+
+void AssistantDialog::updateMascot() {
+    if (character->currentIndex() == 0 && showClip->isChecked())
+        mascot->showNear(this);
+    else
+        mascot->hide();
 }
 
 void AssistantDialog::save() {
@@ -214,6 +228,9 @@ void AssistantDialog::save() {
     auto saved = chat->state();
     saved["character"] = character->currentData().toString();
     saved["geometry"] = QString::fromLatin1(saveGeometry().toBase64());
+    saved["showClip"] = showClip->isChecked();
+    if (const auto position = mascot->savedPosition())
+        saved["clipPosition"] = QJsonArray{position->x(), position->y()};
     const auto json = QJsonDocument(saved).toJson();
     QSaveFile file(directory.filePath("chat.json"));
     const bool savedOk = file.open(QIODevice::WriteOnly) && file.write(json) == json.size() && file.commit();
