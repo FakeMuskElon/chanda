@@ -107,9 +107,6 @@ void drawIcon(QPainter &painter, Icon shape) {
         line({{12.5, 15.5}, {17.5, 15.5}});
         break;
     case Icon::Codex:
-        line({{3, 4}, {21, 4}, {21, 16.5}, {9, 16.5}, {4.5, 20.5}, {4.5, 16.5}, {3, 16.5}, {3, 4}});
-        line({{9.5, 7.8}, {7, 10.5}, {9.5, 13.2}});
-        line({{14.5, 7.8}, {17, 10.5}, {14.5, 13.2}});
         break;
     case Icon::More:
         painter.setPen(QPen(painter.pen().color(), 2.9, Qt::SolidLine, Qt::RoundCap));
@@ -133,6 +130,9 @@ void drawIcon(QPainter &painter, Icon shape) {
 } // namespace
 
 QIcon icon(Icon shape) {
+    if (shape == Icon::Codex)
+        return QIcon(":/assets/codex.png");
+
     QIcon result;
     const auto palette = QApplication::palette();
     for (const int size : {18, 36, 54}) {

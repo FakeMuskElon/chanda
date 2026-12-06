@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Chanda VERSION 1.0 LANGUAGES C CXX)
+project(Chanda VERSION 1.0.1 LANGUAGES C CXX)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Concurrent Svg)
 qt_standard_project_setup()
@@ -12,8 +12,11 @@ add_library(listva_core STATIC src/window.cpp src/appearance.cpp src/legacy.cpp 
 target_include_directories(listva_core PUBLIC src)
 target_compile_features(listva_core PUBLIC cxx_std_20)
 target_link_libraries(listva_core PUBLIC Qt6::Widgets Qt6::Concurrent PRIVATE Qt6::Svg miniz)
+# The Codex product mark comes from the official OpenAI app's webview bundle.
+qt_add_resources(listva_core "codex_assets" PREFIX "/" FILES assets/codex.png)
 qt_add_executable(Chanda WIN32 MACOSX_BUNDLE src/main.cpp)
 target_link_libraries(Chanda PRIVATE listva_core)
+target_compile_definitions(Chanda PRIVATE CHANDA_VERSION="${PROJECT_VERSION}")
 set_target_properties(Chanda PROPERTIES MACOSX_BUNDLE_BUNDLE_NAME "чанда"
     MACOSX_BUNDLE_GUI_IDENTIFIER "app.chanda.desktop")
 qt_add_resources(Chanda "chanda_assets" PREFIX "/" FILES assets/chanda.png)

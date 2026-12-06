@@ -12,7 +12,7 @@ int main(int argc, char **argv) {
     app.setOrganizationName("Listva");
     app.setApplicationName("Chanda");
     app.setApplicationDisplayName("чанда");
-    app.setApplicationVersion("1.0");
+    app.setApplicationVersion(CHANDA_VERSION);
     app.setWindowIcon(QIcon(":/assets/chanda.png"));
 
     QTranslator qtText;

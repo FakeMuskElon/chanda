@@ -419,6 +419,11 @@ private slots:
             if (action->text().isEmpty())
                 continue;
             QVERIFY(!action->icon().isNull());
+            if (action->text() == "Кодекс") {
+                const auto mark = QIcon(":/assets/codex.png").pixmap(toolbar->iconSize());
+                QVERIFY(!mark.isNull());
+                QCOMPARE(action->icon().pixmap(toolbar->iconSize()).toImage(), mark.toImage());
+            }
             QCOMPARE(action->toolTip(), action->text());
             labels.append(action->text());
             if (action->text() == "Просмотр")
