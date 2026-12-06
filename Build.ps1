@@ -1,14 +1,15 @@
 param(
     [string] $QtRoot = (Join-Path $PSScriptRoot '.qt'),
     [switch] $Test,
-    [string] $OutputDirectory = (Join-Path $PSScriptRoot 'dist')
+    [string] $OutputDirectory
 )
 
 $ErrorActionPreference = 'Stop'
 $qt = (Resolve-Path -LiteralPath $QtRoot).Path
 $compiler = Join-Path $qt 'Tools\mingw1310_64\bin'
 $build = Join-Path $PSScriptRoot 'build\native'
-$dist = [IO.Path]::GetFullPath($OutputDirectory)
+$desktop = [Environment]::GetFolderPath('DesktopDirectory')
+if (-not $desktop) { throw 'Windows desktop directory was not found.' }
 $oldPath = $env:PATH
 $oldPlugins = $env:QT_PLUGIN_PATH
 
@@ -29,27 +30,39 @@ try {
         ctest --test-dir $build --output-on-failure
         if ($LASTEXITCODE) { throw 'Tests failed.' }
     }
-    # Deploy into a staging folder so Qt can refresh files while the app is running.
-    $stage = Join-Path (Split-Path -Parent $build) 'windows-package'
+    if ($PSBoundParameters.ContainsKey('OutputDirectory')) {
+        $dist = [IO.Path]::GetFullPath($OutputDirectory)
+        $stage = Join-Path (Split-Path -Parent $build) 'windows-package'
+    } else {
+        # Install beside earlier builds so Windows can keep their executables open.
+        $release = [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmssfff')
+        $dist = Join-Path (Join-Path $PSScriptRoot 'dist\releases') $release
+        $stage = $dist
+    }
     cmake --install $build --prefix $stage
     if ($LASTEXITCODE) { throw 'Deployment failed.' }
-    foreach ($file in Get-ChildItem -LiteralPath $stage -File -Recurse) {
-        $target = Join-Path $dist $file.FullName.Substring($stage.Length + 1)
-        if ((Test-Path -LiteralPath $target -PathType Leaf) -and
-            (Get-FileHash -LiteralPath $file.FullName).Hash -eq (Get-FileHash -LiteralPath $target).Hash) {
-            continue
+    if ($stage -ne $dist) {
+        foreach ($file in Get-ChildItem -LiteralPath $stage -File -Recurse) {
+            $target = Join-Path $dist $file.FullName.Substring($stage.Length + 1)
+            if ((Test-Path -LiteralPath $target -PathType Leaf) -and
+                (Get-FileHash -LiteralPath $file.FullName).Hash -eq (Get-FileHash -LiteralPath $target).Hash) {
+                continue
+            }
+            [void][IO.Directory]::CreateDirectory((Split-Path -Parent $target))
+            Copy-Item -LiteralPath $file.FullName -Destination $target -Force
         }
-        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $target))
-        Copy-Item -LiteralPath $file.FullName -Destination $target -Force
     }
     $app = Join-Path $dist 'bin\Chanda.exe'
+    if (-not (Test-Path -LiteralPath $app -PathType Leaf)) { throw "Missing application: $app" }
     $shell = New-Object -ComObject WScript.Shell
-    $shortcut = $shell.CreateShortcut((Join-Path $PSScriptRoot 'Chanda.lnk'))
-    $shortcut.TargetPath = $app
-    $shortcut.WorkingDirectory = $PSScriptRoot
-    $shortcut.IconLocation = "$app,0"
-    $shortcut.Description = 'Open Chanda'
-    $shortcut.Save()
+    foreach ($directory in @($PSScriptRoot, $desktop) | Select-Object -Unique) {
+        $shortcut = $shell.CreateShortcut((Join-Path $directory 'Chanda.lnk'))
+        $shortcut.TargetPath = $app
+        $shortcut.WorkingDirectory = $PSScriptRoot
+        $shortcut.IconLocation = "$app,0"
+        $shortcut.Description = 'Open Chanda'
+        $shortcut.Save()
+    }
     Write-Output $app
 } finally {
     $env:PATH = $oldPath
