@@ -29,6 +29,7 @@ public:
     enum class Mode { Chat, Assistant, History };
     Codex(const QString &folder, const QJsonObject &state, QWidget *parent = nullptr, Mode mode = Mode::Chat);
     ~Codex() override;
+    static QString executable();
     QString folder() const { return directory; }
     QString threadId() const { return thread; }
     bool readingHistory() const { return reading; }

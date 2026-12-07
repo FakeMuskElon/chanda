@@ -4,9 +4,13 @@
 #include "browser.hpp"
 #include "codex.hpp"
 #include "editor.hpp"
+#include "extension_package.hpp"
 #include "files.hpp"
 #include "performance_widget.hpp"
 #include "portable.hpp"
+#ifdef CHANDA_MEDIA_PLAYER
+#include "media_runtime.hpp"
+#endif
 #ifdef CHANDA_WEB_BROWSER
 #include "web_runtime.hpp"
 #endif
@@ -18,6 +22,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QGroupBox>
@@ -32,11 +37,14 @@
 #include <QListWidget>
 #include <QPushButton>
 #include <QShortcut>
+#include <QScrollArea>
 #include <QSplitter>
 #include <QStatusBar>
 #include <QTabWidget>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <algorithm>
+#include <utility>
 
 void importLegacySettings(QSettings &settings, const QDir &folder, const QStringList &defaults);
 
@@ -88,6 +96,31 @@ QLabel *heading(const QString &text, QWidget *owner) {
     label->setObjectName("sidebarHeading");
     return label;
 }
+
+QVBoxLayout *sidebarSection(QVBoxLayout *stack, QSettings &settings, const QString &id, const QString &label) {
+    auto *header = new QToolButton(stack->parentWidget());
+    header->setObjectName("section" + id);
+    header->setText(label);
+    header->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    header->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    header->setCheckable(true);
+    const auto key = "sidebar/" + id + "Expanded";
+    header->setChecked(settings.value(key, true).toBool());
+    header->setArrowType(header->isChecked() ? Qt::DownArrow : Qt::RightArrow);
+    stack->addWidget(header);
+    auto *content = new QWidget(stack->parentWidget());
+    auto *body = new QVBoxLayout(content);
+    body->setContentsMargins(2, 0, 0, 2);
+    body->setSpacing(4);
+    content->setVisible(header->isChecked());
+    stack->addWidget(content);
+    QObject::connect(header, &QToolButton::toggled, content, [header, content, &settings, key](bool shown) {
+        header->setArrowType(shown ? Qt::DownArrow : Qt::RightArrow);
+        content->setVisible(shown);
+        settings.setValue(key, shown);
+    });
+    return body;
+}
 } // namespace
 
 Window::Window(const QString &initial)
@@ -98,6 +131,10 @@ Window::Window(const QString &initial)
         importLegacySettings(settings, QDir(QDir(data).filePath("Listva")), defaultToolbar);
     }
 #endif
+    if (!settings.contains("extensions/codex/enabled")) {
+        const bool returning = settings.contains("tabs") || qEnvironmentVariableIsSet("LISTVA_CODEX_EXE");
+        settings.setValue("extensions/codex/enabled", returning && !Codex::executable().isEmpty());
+    }
     const auto defaultTheme = settings.value("dark", true).toBool() ? "dark" : "light";
     themeId = Appearance::theme(settings.value("theme", defaultTheme).toString()).id;
     favoritePaths = settings.value("favorites").toStringList();
@@ -128,6 +165,21 @@ Window::Window(const QString &initial)
     stack->addLayout(brand);
     stack->addSpacing(8);
 
+    auto *scroll = new QScrollArea(side);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    auto *sectionPanel = new QWidget;
+    auto *sections = new QVBoxLayout(sectionPanel);
+    sections->setContentsMargins(0, 0, 0, 0);
+    sections->setSpacing(5);
+    scroll->setWidget(sectionPanel);
+    stack->addWidget(scroll, 1);
+    auto *quickSection = sidebarSection(sections, settings, "Quick", "Быстрый доступ");
+    auto *favoritesSection = sidebarSection(sections, settings, "Favorites", "Избранное");
+    auto *extensions = sidebarSection(sections, settings, "Extensions", "Расширения");
+    sections->addStretch(1);
+
     auto *places = new QListWidget(side);
     auto *drives = new QListWidget(side);
     favorites = new QListWidget(side);
@@ -157,14 +209,18 @@ Window::Window(const QString &initial)
     for (const auto &drive : QDir::drives())
         addLocation(drives, QDir::toNativeSeparators(drive.absoluteFilePath()), drive.absoluteFilePath(), QStyle::SP_DriveHDIcon);
     drives->setMaximumHeight(qBound(30, drives->count() * 30, 130));
-    stack->addWidget(heading("Быстрый доступ", side));
-    stack->addWidget(places);
+    drives->setFixedHeight(qBound(30, drives->count() * 30, 130));
+    quickSection->addWidget(places);
+    quickSection->addWidget(heading("Диски", side));
+    quickSection->addWidget(drives);
+    codexPackage = new ExtensionPackage(ExtensionPackage::Kind::Codex, this);
+    mediaPackage = new ExtensionPackage(ExtensionPackage::Kind::Player, this);
     codexHistoryButton = new QToolButton(side);
     codexHistoryButton->setObjectName("quickCodex");
     codexHistoryButton->setText("Codex");
     codexHistoryButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     codexHistoryButton->setToolTip("Открыть историю чатов Codex");
-    stack->addWidget(codexHistoryButton, 0, Qt::AlignLeft);
+    extensions->addWidget(codexHistoryButton, 0, Qt::AlignLeft);
     connect(codexHistoryButton, &QToolButton::clicked, this, &Window::showCodexHistory);
 #ifdef CHANDA_WEB_BROWSER
     webRuntime = new WebRuntime(this);
@@ -172,23 +228,39 @@ Window::Window(const QString &initial)
     webButton->setObjectName("quickWeb");
     webButton->setText("Веб");
     webButton->setToolTip("Открыть браузер");
-    stack->addWidget(webButton, 0, Qt::AlignLeft);
-    const bool webEnabled = settings.value("web/enabled", false).toBool();
-    webButton->setVisible(webEnabled);
+    extensions->addWidget(webButton, 0, Qt::AlignLeft);
     connect(webButton, &QToolButton::clicked, this, &Window::openWeb);
+    connect(webRuntime, &WebRuntime::changed, this, [this] {
+        if (webRuntime->state() != WebRuntime::State::Ready)
+            return;
+        const auto queue = std::exchange(pendingWeb, {});
+        for (const auto &[browser, url] : queue)
+            if (browser && tabs->indexOf(browser) >= 0)
+                openWebPage(url, browser);
+    });
 #endif
-    stack->addSpacing(8);
-    stack->addWidget(heading("Избранное", side));
+#ifdef CHANDA_MEDIA_PLAYER
+    mediaButton = new QToolButton(side);
+    mediaButton->setObjectName("quickPlayer");
+    mediaButton->setText("Плеер");
+    mediaButton->setToolTip("Открыть аудио или видео");
+    extensions->addWidget(mediaButton, 0, Qt::AlignLeft);
+    connect(mediaButton, &QToolButton::clicked, this, &Window::chooseMedia);
+    connect(mediaPackage, &ExtensionPackage::changed, this, [this] {
+        if (mediaPackage->ready() && !pendingMedia.isEmpty()) {
+            const auto file = std::exchange(pendingMedia, {});
+            openMedia(file, std::exchange(pendingMediaOrigin, {}).data());
+        }
+    });
+#endif
     auto *pinButton = new QToolButton(side);
     pinButton->setText("＋ Текущая папка");
     pinButton->setToolTip("Добавить или убрать текущую папку из избранного");
-    stack->addWidget(pinButton, 0, Qt::AlignLeft);
-    stack->addWidget(favorites, 2);
-    stack->addWidget(heading("Диски", side));
-    stack->addWidget(drives, 1);
+    favoritesSection->addWidget(pinButton, 0, Qt::AlignLeft);
+    favoritesSection->addWidget(favorites);
     performanceWidget = new PerformanceWidget(settings.value("widgets/performancePage", 0).toInt(), side);
-    stack->addWidget(performanceWidget);
-    performanceWidget->setVisible(settings.value("widgets/performance", false).toBool());
+    extensions->addWidget(performanceWidget);
+    refreshExtensions();
     connect(performanceWidget, &PerformanceWidget::pageChanged, this, [this](int page) {
         settings.setValue("widgets/performancePage", page);
     });
@@ -298,66 +370,109 @@ void Window::openSettings() {
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setObjectName("appSettings");
     dialog->setWindowTitle("Настройки");
-    dialog->setMinimumWidth(310);
+    dialog->setMinimumWidth(380);
 
     auto *box = new QVBoxLayout(dialog);
-    auto *form = new QFormLayout;
-    auto *choice = new QComboBox(dialog);
+    auto *pages = new QTabWidget(dialog);
+    pages->setObjectName("settingsTabs");
+    box->addWidget(pages);
+    auto *appearance = new QWidget(pages);
+    auto *form = new QFormLayout(appearance);
+    auto *choice = new QComboBox(appearance);
     choice->setObjectName("appearanceTheme");
     for (const auto &theme : Appearance::themes())
         choice->addItem(theme.name, QString::fromLatin1(theme.id));
     choice->setCurrentIndex(choice->findData(themeId));
     form->addRow("Тема оформления", choice);
-    box->addLayout(form);
+    pages->addTab(appearance, "Оформление");
 
-    auto *widgets = new QGroupBox("Виджеты", dialog);
-    auto *widgetOptions = new QVBoxLayout(widgets);
-    auto *performance = new QCheckBox("Производительность", widgets);
-    performance->setObjectName("enablePerformanceWidget");
-    performance->setChecked(!performanceWidget->isHidden());
-    widgetOptions->addWidget(performance);
-    box->addWidget(widgets);
-    connect(performance, &QCheckBox::toggled, this, [this](bool enabled) {
-        performanceWidget->setVisible(enabled);
-        settings.setValue("widgets/performance", enabled);
-        settings.sync();
-    });
-
+    auto *extensionPage = new QWidget(pages);
+    auto *extensionLayout = new QVBoxLayout(extensionPage);
+    pages->addTab(extensionPage, "Расширения");
+    const auto row = [&](Extension id, const QString &title, const QString &objectName, const QString &description,
+                         ExtensionPackage *package = nullptr) {
+        auto *group = new QGroupBox(title, extensionPage);
+        auto *groupLayout = new QVBoxLayout(group);
+        auto *options = new QHBoxLayout;
+        auto *enabled = new QCheckBox("Включить", group);
+        enabled->setObjectName(objectName);
+        enabled->setChecked(extensionEnabled(id));
+        auto *shown = new QCheckBox("Отображать", group);
+        shown->setObjectName("showExtension" + extensionId(id));
+        shown->setToolTip("Показывать в разделе «Расширения» слева");
+        shown->setChecked(extensionShown(id));
+        options->addWidget(enabled);
+        options->addWidget(shown);
+        options->addStretch(1);
+        groupLayout->addLayout(options);
+        auto *label = new QLabel(group);
+        label->setWordWrap(true);
+        label->setTextFormat(Qt::PlainText);
+        groupLayout->addWidget(label);
+        auto *retry = new QPushButton("Повторить", group);
+        groupLayout->addWidget(retry, 0, Qt::AlignLeft);
+        const auto refresh = [=, this] {
+            QString text = description;
+            bool retryInstall = false;
+            if (enabled->isChecked() && package) {
+                const bool ready = id == Extension::Codex ? !Codex::executable().isEmpty() : package->ready();
+                if (ready)
+                    text = id == Extension::Codex ? "Codex CLI подключён." : "Плеер установлен.";
+                else if (!package->message().isEmpty())
+                    text = package->message();
+                retryInstall = !ready && !package->busy();
+            }
 #ifdef CHANDA_WEB_BROWSER
-    auto *browserOptions = new QGroupBox("Браузер", dialog);
-    auto *browserLayout = new QVBoxLayout(browserOptions);
-    auto *web = new QCheckBox("Встроенный браузер", browserOptions);
-    web->setObjectName("enableWebBrowser");
-    web->setChecked(settings.value("web/enabled", false).toBool());
-    browserLayout->addWidget(web);
-    auto *browserStatus = new QLabel(browserOptions);
-    browserStatus->setObjectName("webInstallStatus");
-    browserStatus->setWordWrap(true);
-    browserStatus->setTextFormat(Qt::PlainText);
-    browserLayout->addWidget(browserStatus);
-    auto *retry = new QPushButton("Повторить", browserOptions);
-    browserLayout->addWidget(retry, 0, Qt::AlignLeft);
-    const auto refreshBrowserStatus = [this, web, browserStatus, retry] {
-        const auto text = webRuntime->message();
-#ifdef Q_OS_WIN
-        browserStatus->setText(web->isChecked() && !text.isEmpty() ? text : QString("При первом включении скачивается Chromium (132 МБ)."));
-#else
-        browserStatus->setText(web->isChecked() ? text : QString{});
+            if (id == Extension::Web && enabled->isChecked()) {
+                if (!webRuntime->message().isEmpty())
+                    text = webRuntime->message();
+                retryInstall = webRuntime->state() == WebRuntime::State::Failed;
+            }
 #endif
-        browserStatus->setVisible(!browserStatus->text().isEmpty());
-        retry->setVisible(web->isChecked() && webRuntime->state() == WebRuntime::State::Failed);
+            label->setText(text);
+            label->setVisible(!text.isEmpty());
+            retry->setVisible(retryInstall);
+        };
+        connect(enabled, &QCheckBox::toggled, dialog, [this, id, refresh](bool on) {
+            setExtensionEnabled(id, on);
+            refresh();
+        });
+        connect(shown, &QCheckBox::toggled, dialog, [this, id](bool on) {
+            settings.setValue("extensions/" + extensionId(id) + "/shown", on);
+            settings.sync();
+            refreshExtensions();
+        });
+        if (package) {
+            connect(package, &ExtensionPackage::changed, group, refresh);
+            connect(retry, &QPushButton::clicked, package, &ExtensionPackage::start);
+        }
+#ifdef CHANDA_WEB_BROWSER
+        if (id == Extension::Web) {
+            label->setObjectName("webInstallStatus");
+            connect(webRuntime, &WebRuntime::changed, group, refresh);
+            connect(retry, &QPushButton::clicked, webRuntime, &WebRuntime::start);
+            if (enabled->isChecked() && webRuntime->state() == WebRuntime::State::Missing)
+                webRuntime->start();
+        }
+#endif
+        if (package)
+            label->setObjectName(extensionId(id) + "InstallStatus");
+        refresh();
+        extensionLayout->addWidget(group);
     };
-    connect(webRuntime, &WebRuntime::changed, dialog, refreshBrowserStatus);
-    connect(web, &QCheckBox::toggled, dialog, [this, refreshBrowserStatus](bool enabled) {
-        setWebEnabled(enabled);
-        refreshBrowserStatus();
-    });
-    connect(retry, &QPushButton::clicked, webRuntime, &WebRuntime::start);
-    box->addWidget(browserOptions);
-    if (web->isChecked() && webRuntime->state() == WebRuntime::State::Missing)
-        webRuntime->start();
-    refreshBrowserStatus();
+#ifdef CHANDA_WEB_BROWSER
+    row(Extension::Web, "Браузер", "enableWebBrowser", "При первом включении скачивается Chromium (132 МБ).");
 #endif
+#ifdef CHANDA_MEDIA_PLAYER
+#ifdef Q_OS_WIN
+    row(Extension::Player, "Плеер аудио и видео", "enableMediaPlayer", "Модуль воспроизведения (48 МБ).", mediaPackage);
+#else
+    row(Extension::Player, "Плеер аудио и видео", "enableMediaPlayer", {});
+#endif
+#endif
+    row(Extension::Codex, "Codex", "enableCodexExtension", "Использует установленный Codex CLI или скачивает его для Windows x64 (162 МБ).", codexPackage);
+    row(Extension::Performance, "Производительность", "enablePerformanceWidget", {});
+    extensionLayout->addStretch(1);
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
     buttons->button(QDialogButtonBox::Close)->setText("Закрыть");
@@ -372,37 +487,240 @@ void Window::openSettings() {
     dialog->open();
 }
 
+QString Window::extensionId(Extension extension) {
+    switch (extension) {
+    case Extension::Web: return "web";
+    case Extension::Player: return "player";
+    case Extension::Codex: return "codex";
+    case Extension::Performance: return "performance";
+    }
+    return {};
+}
+
+bool Window::extensionEnabled(Extension extension) const {
+    if (extension == Extension::Web)
+        return settings.value("web/enabled", false).toBool();
+    if (extension == Extension::Performance)
+        return settings.value("widgets/performance", false).toBool();
+    return settings.value("extensions/" + extensionId(extension) + "/enabled", false).toBool();
+}
+
+bool Window::extensionShown(Extension extension) const {
+    return settings.value("extensions/" + extensionId(extension) + "/shown", true).toBool();
+}
+
+void Window::refreshExtensions() {
+    const auto show = [this](QWidget *widget, Extension extension) {
+        if (widget)
+            widget->setVisible(extensionEnabled(extension) && extensionShown(extension));
+    };
 #ifdef CHANDA_WEB_BROWSER
-void Window::setWebEnabled(bool enabled) {
-    settings.setValue("web/enabled", enabled);
+    show(webButton, Extension::Web);
+#endif
+    show(codexHistoryButton, Extension::Codex);
+    show(mediaButton, Extension::Player);
+    show(performanceWidget, Extension::Performance);
+}
+
+void Window::setExtensionEnabled(Extension extension, bool enabled) {
+    const auto key = extension == Extension::Web ? QString("web/enabled") :
+        extension == Extension::Performance ? QString("widgets/performance") : "extensions/" + extensionId(extension) + "/enabled";
+    settings.setValue(key, enabled);
     settings.sync();
-    webButton->setVisible(enabled);
-    if (enabled) {
-        webRuntime->start();
-    } else {
-        webRuntime->cancel();
-        if (webTab) {
-            closeTab(tabs->indexOf(webTab));
-            webTab = nullptr;
+    refreshExtensions();
+    switch (extension) {
+    case Extension::Web:
+#ifdef CHANDA_WEB_BROWSER
+        if (enabled) {
+            webRuntime->start();
+        } else {
+            pendingWeb.clear();
+            webRuntime->cancel();
+            for (auto *page : webTabs.keys()) {
+                const auto index = tabs->indexOf(page);
+                if (auto *source = webTabs.take(page).data(); source && index >= 0) {
+                    const bool current = tabs->currentWidget() == page;
+                    tabs->removeTab(index);
+                    tabs->insertTab(index, source, source->title());
+                    if (current)
+                        tabs->setCurrentWidget(source);
+                    page->deleteLater();
+                } else {
+                    closeTab(index);
+                }
+            }
         }
+#endif
+        break;
+    case Extension::Player:
+#ifdef CHANDA_MEDIA_PLAYER
+        if (enabled) {
+#ifdef Q_OS_WIN
+            mediaPackage->start();
+#endif
+        } else {
+            pendingMedia.clear();
+            pendingMediaOrigin = nullptr;
+            mediaPackage->cancel();
+            for (auto *page : mediaOrigins.keys())
+                closeTab(tabs->indexOf(page));
+        }
+#endif
+        break;
+    case Extension::Codex:
+        if (enabled) {
+            if (Codex::executable().isEmpty())
+                codexPackage->start();
+        } else {
+            codexPackage->cancel();
+            if (historyClient)
+                std::exchange(historyClient, nullptr)->deleteLater();
+            if (assistant)
+                std::exchange(assistant, nullptr)->deleteLater();
+            for (int i = tabs->count() - 1; i >= 0; --i)
+                if (qobject_cast<Codex *>(tabs->widget(i)))
+                    closeTab(i);
+        }
+        break;
+    case Extension::Performance:
+        break;
     }
 }
 
+#ifdef CHANDA_WEB_BROWSER
 void Window::openWeb() {
-    if (webTab) {
-        tabs->setCurrentWidget(webTab);
+    for (int i = 0; i < tabs->count(); ++i)
+        if (webTabs.contains(tabs->widget(i))) {
+            tabs->setCurrentIndex(i);
+            return;
+        }
+    openWebPage({});
+}
+
+void Window::openWebPage(const QUrl &url, Browser *origin) {
+    if (!extensionEnabled(Extension::Web))
         return;
+    if (origin && webRuntime->state() != WebRuntime::State::Ready) {
+        pendingWeb.erase(std::remove_if(pendingWeb.begin(), pendingWeb.end(), [origin](const auto &entry) {
+            return !entry.first || entry.first.data() == origin;
+        }), pendingWeb.end());
+        pendingWeb.append({origin, url});
     }
     webRuntime->start();
-    if (auto *page = webRuntime->createPage(tabs)) {
-        webTab = page;
-        tabs->setCurrentIndex(tabs->addTab(page, "Веб"));
-        page->setFocus();
-    } else {
+    if (origin && tabs->indexOf(origin) < 0)
+        return;
+    auto *page = webRuntime->createPage(url, tabs);
+    if (!page) {
         status(webRuntime->message());
+        return;
+    }
+    const bool current = !origin || tabs->currentWidget() == origin;
+    const int index = origin ? tabs->indexOf(origin) : tabs->count();
+    if (origin) {
+        tabs->removeTab(index);
+        origin->hide();
+        origin->setParent(page);
+    }
+    webTabs.insert(page, origin);
+    const auto title = [this, page](const QString &text) {
+        const auto i = tabs->indexOf(page);
+        if (i >= 0) {
+            tabs->setTabText(i, text.isEmpty() ? "Веб" : tabLabel(text));
+            tabs->setTabToolTip(i, text);
+        }
+    };
+    connect(page, &QWidget::windowTitleChanged, this, title);
+    tabs->insertTab(index, page, "Веб");
+    title(page->windowTitle());
+    if (current) {
+        tabs->setCurrentWidget(page);
+        page->setFocus();
     }
 }
 #endif
+
+bool Window::openWebAddress(const QString &address, Browser *origin) {
+    const auto text = address.trimmed();
+    const bool explicitScheme = text.startsWith("https://", Qt::CaseInsensitive) || text.startsWith("http://", Qt::CaseInsensitive);
+    const auto url = explicitScheme ? QUrl(text) : QUrl("https://" + text);
+    if (!explicitScheme) {
+        // Existing local paths keep their file-manager meaning, even if they look like a hostname.
+        if (!url.host().contains('.') || text.contains('\\') || text.contains(' ') || text.contains("://") ||
+                (origin && QFileInfo(QDir(origin->folder()).absoluteFilePath(text)).exists()))
+            return false;
+    }
+    if (!url.isValid() || url.host().isEmpty()) {
+        status("Укажите корректный адрес сайта.");
+        return true;
+    }
+#ifdef CHANDA_WEB_BROWSER
+    if (extensionEnabled(Extension::Web))
+        openWebPage(url, origin);
+    else
+        status("Включите браузер во вкладке «Расширения» настроек.");
+#else
+    Q_UNUSED(origin);
+    status("Браузер недоступен в этой сборке.");
+#endif
+    return true;
+}
+
+bool Window::openMedia(const QString &path, Browser *origin) {
+#ifdef CHANDA_MEDIA_PLAYER
+    const QFileInfo file(path);
+    if (!extensionEnabled(Extension::Player) || !file.isFile() || !MediaRuntime::extensions().contains(file.suffix().toLower()))
+        return false;
+#ifdef Q_OS_WIN
+    if (!mediaPackage->ready()) {
+        pendingMedia = file.absoluteFilePath();
+        pendingMediaOrigin = origin;
+        mediaPackage->start();
+        status(mediaPackage->message());
+        return true;
+    }
+#endif
+    QString error;
+    auto *page = MediaRuntime::open(file.absoluteFilePath(), tabs, error);
+    if (!page) {
+        status(error);
+        return true;
+    }
+    mediaOrigins.insert(page, origin);
+    const auto index = tabs->addTab(page, tabLabel(file.fileName()));
+    tabs->setTabToolTip(index, QDir::toNativeSeparators(file.absoluteFilePath()));
+    tabs->setCurrentIndex(index);
+    return true;
+#else
+    Q_UNUSED(path);
+    Q_UNUSED(origin);
+    return false;
+#endif
+}
+
+void Window::chooseMedia() {
+#ifdef CHANDA_MEDIA_PLAYER
+    auto *origin = qobject_cast<Browser *>(tabs->currentWidget());
+    QStringList filters;
+    for (const auto &suffix : MediaRuntime::extensions())
+        filters.append("*." + suffix);
+    const auto file = QFileDialog::getOpenFileName(this, "Открыть аудио или видео",
+        origin ? origin->folder() : QDir::homePath(), "Аудио и видео (" + filters.join(' ') + ')');
+    if (!file.isEmpty() && !openMedia(file, origin))
+        status("Этот формат плеер не открывает.");
+#endif
+}
+
+bool Window::ensureCodex() {
+    if (!extensionEnabled(Extension::Codex)) {
+        status("Включите Codex во вкладке «Расширения» настроек.");
+        return false;
+    }
+    if (!Codex::executable().isEmpty())
+        return true;
+    codexPackage->start();
+    status(codexPackage->message());
+    return false;
+}
 
 void Window::applyTheme() {
     Appearance::apply(Appearance::theme(themeId));
@@ -489,6 +807,7 @@ void Window::updateFavorites() {
         const auto name = QFileInfo(path).fileName();
         addLocation(favorites, name.isEmpty() ? path : name, path, QStyle::SP_DirIcon);
     }
+    favorites->setFixedHeight(qBound(0, favorites->count() * 29, 145));
 }
 
 Browser *Window::addBrowser(const QString &path, const QJsonObject &state) {
@@ -521,6 +840,8 @@ void Window::addCodex(const QString &path, const QJsonObject &state) {
 }
 
 void Window::openCodex(const QString &path, const QString &thread) {
+    if (!ensureCodex())
+        return;
     const auto folder = QDir::cleanPath(QDir::fromNativeSeparators(path));
     if (AssistantDialog::ownsThread(folder, thread)) {
         showAssistant();
@@ -550,6 +871,8 @@ void Window::openCodex(const QString &path, const QString &thread) {
 }
 
 void Window::showCodexHistory() {
+    if (!ensureCodex())
+        return;
     if (!historyClient) {
         historyClient = new Codex(QDir::homePath(), {}, this, Codex::Mode::History);
         historyClient->hide();
@@ -572,6 +895,8 @@ void Window::showCodexHistory() {
 }
 
 void Window::showAssistant() {
+    if (!ensureCodex())
+        return;
     if (!assistant) {
         auto *dialog = new AssistantDialog(AssistantDialog::workspace(), this);
         if (!dialog->error().isEmpty()) {
@@ -646,15 +971,18 @@ void Window::closeTab(int index) {
         if (!editor->confirmClose())
             return;
     }
-    if (editor) {
-        const auto origin = editorOrigins.take(editor);
-        auto *next = active == page ? origin.data() : active;
+    if (editor || mediaOrigins.contains(page)) {
+        const auto origin = editor ? editorOrigins.take(editor) : mediaOrigins.take(page);
+        QWidget *next = active == page ? origin.data() : active;
+#ifdef CHANDA_WEB_BROWSER
+        if (next && tabs->indexOf(next) < 0)
+            next = webTabs.key(origin, nullptr);
+#endif
         if (next && tabs->indexOf(next) >= 0)
             tabs->setCurrentWidget(next);
     }
 #ifdef CHANDA_WEB_BROWSER
-    if (page == webTab)
-        webTab = nullptr;
+    webTabs.remove(page);
 #endif
     tabs->removeTab(tabs->indexOf(page));
     page->deleteLater();
@@ -669,6 +997,10 @@ void Window::save() {
     int active = 0;
     for (int i = 0; i < tabs->count(); ++i) {
         auto *widget = tabs->widget(i);
+#ifdef CHANDA_WEB_BROWSER
+        if (auto *origin = webTabs.value(widget).data())
+            widget = origin;
+#endif
         if (qobject_cast<Browser *>(widget) || qobject_cast<Codex *>(widget) || qobject_cast<TextEditor *>(widget)) {
             if (i <= tabs->currentIndex())
                 active = int(savedTabs.size());
@@ -708,7 +1040,7 @@ void Window::restore(const QString &initial) {
         const auto kind = page["kind"].toString();
         if (kind == "files")
             browsers[i] = addBrowser({}, page);
-        else if (kind == "codex" && !page["folder"].toString().isEmpty() &&
+        else if (kind == "codex" && extensionEnabled(Extension::Codex) && !page["folder"].toString().isEmpty() &&
                  (QFileInfo(page["folder"].toString()).isDir() || !page["thread"].toString().isEmpty()))
             addCodex(page["folder"].toString(), page);
         else if (kind == "editor" && QFileInfo(page["path"].toString()).isFile()) {

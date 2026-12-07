@@ -368,7 +368,10 @@ Browser::Browser(Window *owner, const QString &path, const QJsonObject &saved) :
     connect(forward, &QToolButton::clicked, this, [this] { visitHistory(1); });
     connect(upButton, &QToolButton::clicked, this, &Browser::up);
     connect(refresh, &QToolButton::clicked, this, &Browser::reload);
-    connect(address, &QLineEdit::returnPressed, this, [this] { go(address->text()); });
+    connect(address, &QLineEdit::returnPressed, this, [this] {
+        if (!window->openWebAddress(address->text(), this))
+            go(address->text());
+    });
     connect(query, &QLineEdit::textChanged, this, [this] {
         if (restoring)
             return;
@@ -473,6 +476,8 @@ void Browser::go(const QString &path) {
     }
     const QFileInfo target(base.absoluteFilePath(typed));
     const bool zip = target.isFile() && target.suffix().compare("zip", Qt::CaseInsensitive) == 0;
+    if (!zip && target.isFile() && window->openMedia(target.absoluteFilePath(), this))
+        return;
     if (!zip && Files::opensAsText(target.absoluteFilePath())) {
         window->openTextFile(target.absoluteFilePath(), this);
         return;
@@ -776,6 +781,8 @@ void Browser::openEntry() {
         sidePanel(1);
     } else if (QFileInfo(entry.path).suffix().compare("zip", Qt::CaseInsensitive) == 0) {
         navigate({entry.path, {}, true});
+    } else if (window->openMedia(entry.path, this)) {
+        return;
     } else if (Files::opensAsText(entry.path)) {
         window->openTextFile(entry.path, this);
     } else {

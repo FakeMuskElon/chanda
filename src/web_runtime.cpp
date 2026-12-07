@@ -292,7 +292,7 @@ void WebRuntime::cancel() {
     installation->update(State::Missing, {});
 }
 
-QWidget *WebRuntime::createPage(QWidget *parent) {
+QWidget *WebRuntime::createPage(const QUrl &initial, QWidget *parent) {
     auto &setup = *installation;
     if (setup.state != State::Ready)
         return nullptr;
@@ -340,7 +340,7 @@ QWidget *WebRuntime::createPage(QWidget *parent) {
 #endif
     }
     if (auto *browser = qobject_cast<WebPlugin *>(setup.plugin.instance()))
-        return browser->createPage(parent);
+        return browser->createPage(initial, parent);
     setup.update(State::Failed, "Не удалось запустить браузер. " + setup.plugin.errorString());
     return nullptr;
 }

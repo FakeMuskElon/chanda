@@ -1,4 +1,5 @@
 #include "codex.hpp"
+#include "extension_package.hpp"
 #include "portable.hpp"
 
 #include <QComboBox>
@@ -46,11 +47,12 @@
 #include <unistd.h>
 #endif
 
-namespace {
-QString executable() {
+QString Codex::executable() {
     const auto path = qEnvironmentVariable("LISTVA_CODEX_EXE");
     if (!path.isEmpty())
         return QFileInfo(path).isFile() ? path : QString{};
+    if (const auto module = ExtensionPackage::codexExecutable(); !module.isEmpty())
+        return module;
 #ifdef Q_OS_WIN
     if (!Portable::dataDirectory().isEmpty()) {
         const auto local = QDir(QCoreApplication::applicationDirPath()).filePath("codex.exe");
@@ -81,6 +83,7 @@ QString executable() {
     return {};
 }
 
+namespace {
 QString text(const QJsonObject &obj, const QString &key) { return obj.value(key).toString(); }
 
 QString errorText(const QJsonObject &obj) { return text(obj["error"].toObject(), "message"); }

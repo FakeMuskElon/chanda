@@ -4,6 +4,7 @@
 #include <memory>
 
 class QWidget;
+class QUrl;
 
 class WebRuntime final : public QObject {
     Q_OBJECT
@@ -16,7 +17,7 @@ public:
     QString message() const;
     void start();
     void cancel();
-    QWidget *createPage(QWidget *parent);
+    QWidget *createPage(const QUrl &initial, QWidget *parent);
 
 signals:
     void changed();

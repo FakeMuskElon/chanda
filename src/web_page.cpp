@@ -36,7 +36,7 @@ class ChromiumPlugin final : public QObject, public WebPlugin {
     Q_INTERFACES(WebPlugin)
 
 public:
-    QWidget *createPage(QWidget *parent) override {
+    QWidget *createPage(const QUrl &initial, QWidget *parent) override {
         auto *widget = new QWidget(parent);
         widget->setObjectName("webPage");
         auto *layout = new QVBoxLayout(widget);
@@ -97,6 +97,9 @@ public:
             if (!address->hasFocus() || !address->isModified())
                 address->setText(isWebUrl(url) ? url.toDisplayString() : QString{});
         });
+        connect(view, &QWebEngineView::titleChanged, widget, [widget](const QString &title) {
+            widget->setWindowTitle(title.simplified());
+        });
         connect(view, &QWebEngineView::loadStarted, status, &QLabel::hide);
         connect(view, &QWebEngineView::loadFinished, status, [status, view](bool ok) {
             status->setText("Не удалось загрузить страницу.");
@@ -109,6 +112,8 @@ public:
             address->selectAll();
         });
         widget->setFocusProxy(address);
+        if (isWebUrl(initial))
+            view->load(initial);
         return widget;
     }
 };

@@ -4,6 +4,7 @@
 #include "browser.hpp"
 #include "codex.hpp"
 #include "editor.hpp"
+#include "extension_package.hpp"
 #include "files.hpp"
 #include "window.hpp"
 #include "miniz.h"
@@ -16,6 +17,7 @@
 #include <QClipboard>
 #include <QDropEvent>
 #include <QDialog>
+#include <QDataStream>
 #include <QMimeData>
 #include <QToolButton>
 #include <QComboBox>
@@ -948,6 +950,9 @@ private slots:
     }
     void quickCodexHistory() {
         qputenv("LISTVA_CODEX_EXE", QApplication::applicationFilePath().toUtf8());
+        QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++");
+        prefs.setValue("extensions/codex/enabled", true);
+        const auto restoreExtension = qScopeGuard([&] { prefs.remove("extensions/codex/enabled"); });
         const auto other = tmp.filePath("другой-проект");
         QVERIFY(QDir().mkpath(other));
         qputenv("CHANDA_TEST_OTHER_CHAT", other.toUtf8());
@@ -1202,6 +1207,50 @@ frames = [
         QVERIFY(!character->playingManually());
     }
 
+    void extensionPanel() {
+        QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++");
+        prefs.remove("sidebar");
+        prefs.remove("extensions");
+        prefs.remove("navigationVisible");
+        const auto cleanup = qScopeGuard([&] {
+            prefs.remove("sidebar");
+            prefs.remove("extensions");
+        });
+        Window window(tmp.path());
+        window.show();
+        const QStringList names{"sectionQuick", "sectionFavorites", "sectionExtensions"};
+        for (const auto &name : names) {
+            auto *heading = window.findChild<QToolButton *>(name);
+            QVERIFY(heading && heading->isChecked());
+            heading->click();
+            QVERIFY(!heading->isChecked());
+        }
+        window.findChild<QToolButton *>("sectionExtensions")->click();
+        window.findChild<QToolButton *>("settingsButton")->click();
+        auto *pages = window.findChild<QTabWidget *>("settingsTabs");
+        QVERIFY(pages);
+        QCOMPARE(pages->tabText(1), "Расширения");
+        pages->setCurrentIndex(1);
+        auto *performance = pages->findChild<QCheckBox *>("enablePerformanceWidget");
+        auto *shown = pages->findChild<QCheckBox *>("showExtensionperformance");
+        auto *widget = window.findChild<QWidget *>("performanceWidget");
+        QVERIFY(performance && shown && widget && shown->isChecked());
+        performance->setChecked(true);
+        QVERIFY(widget->isVisible());
+        shown->click();
+        QVERIFY(performance->isChecked() && !widget->isVisible());
+        window.findChild<QDialog *>("appSettings")->close();
+        window.findChild<QToolButton *>("sectionExtensions")->click();
+        window.close();
+        Window reopened(tmp.path());
+        for (const auto &name : names)
+            QVERIFY(!reopened.findChild<QToolButton *>(name)->isChecked());
+        reopened.findChild<QToolButton *>("settingsButton")->click();
+        QVERIFY(reopened.findChild<QCheckBox *>("enablePerformanceWidget")->isChecked());
+        QVERIFY(!reopened.findChild<QCheckBox *>("showExtensionperformance")->isChecked());
+        reopened.findChild<QCheckBox *>("enablePerformanceWidget")->click();
+    }
+
 #ifdef CHANDA_WEB_BROWSER
     void webBrowserSettings() {
         QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++");
@@ -1243,6 +1292,8 @@ frames = [
         QVERIFY2(status->text() == "Браузер установлен.", qPrintable(status->text()));
         auto *tabs = window.findChild<QTabWidget *>("mainTabs");
         QVERIFY(tabs && !window.findChild<QWidget *>("webContent"));
+        auto *files = qobject_cast<Browser *>(tabs->currentWidget());
+        QVERIFY(files);
         settings->close();
         QTRY_VERIFY(quickWeb->isVisible());
         quickWeb->click();
@@ -1257,20 +1308,102 @@ frames = [
         };
         navigate("one");
         QTRY_COMPARE_WITH_TIMEOUT(content->property("title").toString(), "First page", 15000);
+        QTRY_COMPARE(tabs->tabText(tabs->indexOf(tab)), "First page");
         navigate("two");
         QTRY_COMPARE_WITH_TIMEOUT(content->property("title").toString(), "Second page", 15000);
         for (auto *button : tab->findChildren<QToolButton *>())
             if (button->accessibleName() == "Назад")
                 button->click();
         QTRY_COMPARE_WITH_TIMEOUT(content->property("title").toString(), "First page", 15000);
+        const auto count = tabs->count();
+        const auto fileIndex = tabs->indexOf(files);
+        tabs->setCurrentWidget(files);
+        auto *fileAddress = files->findChild<QLineEdit *>("address");
+        QVERIFY(fileAddress);
+        fileAddress->setText(QString("http://127.0.0.1:%1/two").arg(server.serverPort()));
+        QTest::keyClick(fileAddress, Qt::Key_Return);
+        QCOMPARE(tabs->count(), count);
+        QCOMPARE(tabs->currentIndex(), fileIndex);
+        QCOMPARE(tabs->currentWidget()->objectName(), "webPage");
+        QTRY_COMPARE_WITH_TIMEOUT(tabs->tabText(fileIndex), "Second page", 15000);
         settingsButton->click();
         option = window.findChild<QCheckBox *>("enableWebBrowser");
         QVERIFY(option && option->isChecked());
         option->click();
         QVERIFY(quickWeb->isHidden());
         QVERIFY(tabs->indexOf(tab) < 0);
+        QVERIFY(tabs->indexOf(files) >= 0);
         option->click();
         QCOMPARE(window.findChild<QLabel *>("webInstallStatus")->text(), "Браузер установлен.");
+    }
+#endif
+
+#if defined(CHANDA_MEDIA_PLAYER) && defined(Q_OS_WIN)
+    void optionalMediaPlayback() {
+        if (!qEnvironmentVariableIsSet("CHANDA_CHECK_MEDIA"))
+            QSKIP("Optional check against the downloadable player");
+        QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++");
+        prefs.remove("extensions/player");
+        prefs.remove("sidebar");
+        Window window(tmp.path());
+        window.show();
+        window.findChild<QToolButton *>("settingsButton")->click();
+        auto *settings = window.findChild<QDialog *>("appSettings");
+        QVERIFY(settings);
+        auto *enable = settings->findChild<QCheckBox *>("enableMediaPlayer");
+        auto *label = settings->findChild<QLabel *>("playerInstallStatus");
+        auto *button = window.findChild<QToolButton *>("quickPlayer");
+        QVERIFY(enable && label && button && !enable->isChecked() && button->isHidden());
+        enable->click();
+        QTRY_VERIFY_WITH_TIMEOUT(label->text() == "Плеер установлен." || label->text().startsWith("Не удалось") ||
+                                 label->text().startsWith("Загрузка прервалась") || label->text().startsWith("Контрольная сумма"), 180000);
+        QVERIFY2(label->text() == "Плеер установлен.", qPrintable(label->text()));
+        settings->close();
+        auto *tabs = window.findChild<QTabWidget *>("mainTabs");
+        auto *origin = qobject_cast<Browser *>(tabs->currentWidget());
+        QVERIFY(origin);
+
+        constexpr quint32 audioLength = 48000;
+        QByteArray wav;
+        QDataStream stream(&wav, QIODevice::WriteOnly);
+        stream.setByteOrder(QDataStream::LittleEndian);
+        stream.writeRawData("RIFF", 4);
+        stream << quint32(audioLength + 36);
+        stream.writeRawData("WAVEfmt ", 8);
+        stream << quint32(16) << quint16(1) << quint16(1) << quint32(8000) << quint32(16000) << quint16(2) << quint16(16);
+        stream.writeRawData("data", 4);
+        stream << audioLength;
+        wav.append(QByteArray(audioLength, '\0'));
+        const auto audio = tmp.filePath("sample.wav");
+        QVERIFY(put(audio, wav));
+        const auto verify = [&](const QString &file, const char *property) {
+            QVERIFY(window.openMedia(file, origin));
+            auto *page = tabs->currentWidget();
+            QVERIFY2(page->objectName() == "mediaPage", qPrintable(window.statusBar()->currentMessage()));
+            auto *player = page->findChild<QObject *>("mediaPlayback");
+            QVERIFY(player);
+            QTRY_VERIFY_WITH_TIMEOUT(player->property(property).toBool(), 15000);
+            QTRY_VERIFY_WITH_TIMEOUT(player->property("position").toLongLong() > 0, 15000);
+            tabs->tabCloseRequested(tabs->currentIndex());
+            QCOMPARE(tabs->currentWidget(), origin);
+        };
+        verify(audio, "hasAudio");
+        if (const auto video = qEnvironmentVariable("CHANDA_CHECK_MEDIA_VIDEO"); !video.isEmpty())
+            verify(video, "hasVideo");
+    }
+
+    void optionalCodexPackage() {
+        if (!qEnvironmentVariableIsSet("CHANDA_CHECK_CODEX_PACKAGE"))
+            QSKIP("Optional check against the downloadable Codex CLI");
+        ExtensionPackage package(ExtensionPackage::Kind::Codex, this);
+        package.start();
+        QTRY_VERIFY_WITH_TIMEOUT(!package.busy(), 240000);
+        QVERIFY2(package.ready(), qPrintable(package.message()));
+        QProcess codex;
+        codex.start(ExtensionPackage::codexExecutable(), {"--version"});
+        QVERIFY(codex.waitForFinished(15000));
+        QCOMPARE(codex.exitCode(), 0);
+        QVERIFY(codex.readAllStandardOutput().contains("0.174.0"));
     }
 #endif
 

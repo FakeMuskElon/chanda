@@ -6,6 +6,7 @@
 #include <QPointer>
 #include <QSettings>
 #include <QStringList>
+#include <QUrl>
 
 class QCloseEvent;
 class QListWidget;
@@ -15,6 +16,7 @@ class QToolButton;
 class Browser;
 class Codex;
 class AssistantDialog;
+class ExtensionPackage;
 class PerformanceWidget;
 class TextEditor;
 #ifdef CHANDA_WEB_BROWSER
@@ -31,6 +33,8 @@ public:
     void pin(const QString &path);
     void openCodex(const QString &path, const QString &thread = {});
     void openTextFile(const QString &path, Browser *origin = nullptr);
+    bool openWebAddress(const QString &address, Browser *origin);
+    bool openMedia(const QString &path, Browser *origin = nullptr);
 
 protected:
     void closeEvent(QCloseEvent *event) override;
@@ -42,9 +46,17 @@ private:
     void updateFavorites();
     void closeTab(int index);
     void openSettings();
+    enum class Extension { Web, Player, Codex, Performance };
+    static QString extensionId(Extension extension);
+    bool extensionEnabled(Extension extension) const;
+    bool extensionShown(Extension extension) const;
+    void setExtensionEnabled(Extension extension, bool enabled);
+    void refreshExtensions();
+    bool ensureCodex();
+    void chooseMedia();
 #ifdef CHANDA_WEB_BROWSER
-    void setWebEnabled(bool enabled);
     void openWeb();
+    void openWebPage(const QUrl &url, Browser *origin = nullptr);
 #endif
     void showCodexHistory();
     void showAssistant();
@@ -62,10 +74,17 @@ private:
     Codex *historyClient = nullptr;
     AssistantDialog *assistant = nullptr;
     PerformanceWidget *performanceWidget = nullptr;
+    ExtensionPackage *codexPackage = nullptr;
+    ExtensionPackage *mediaPackage = nullptr;
+    QToolButton *mediaButton = nullptr;
+    QHash<QWidget *, QPointer<Browser>> mediaOrigins;
+    QString pendingMedia;
+    QPointer<Browser> pendingMediaOrigin;
 #ifdef CHANDA_WEB_BROWSER
     WebRuntime *webRuntime = nullptr;
     QToolButton *webButton = nullptr;
-    QPointer<QWidget> webTab;
+    QHash<QWidget *, QPointer<Browser>> webTabs;
+    QList<QPair<QPointer<Browser>, QUrl>> pendingWeb;
 #endif
     QListWidget *favorites = nullptr;
     QHash<TextEditor *, QPointer<Browser>> editorOrigins;
