@@ -469,6 +469,22 @@ Listing list(const Location &where, const QString &query, bool deep, bool hidden
 #endif
 }
 
+QByteArray archiveMember(const QString &archive, const QString &member, int maximumBytes) {
+    if (!safeZipPath(member) || maximumBytes <= 0)
+        return {};
+    Zip zip(archive);
+    if (!zip.open)
+        return {};
+    const auto index = mz_zip_reader_locate_file(&zip.reader, member.toUtf8().constData(), nullptr,
+                                                MZ_ZIP_FLAG_CASE_SENSITIVE);
+    mz_zip_archive_file_stat stat{};
+    if (index < 0 || !mz_zip_reader_file_stat(&zip.reader, index, &stat) ||
+        !stat.m_uncomp_size || stat.m_uncomp_size > static_cast<mz_uint64>(maximumBytes))
+        return {};
+    QByteArray bytes(static_cast<qsizetype>(stat.m_uncomp_size), Qt::Uninitialized);
+    return mz_zip_reader_extract_to_mem(&zip.reader, index, bytes.data(), bytes.size(), 0) ? bytes : QByteArray{};
+}
+
 Preview preview(const Location &where, const Entry &entry) {
     Preview out;
     if (entry.directory)

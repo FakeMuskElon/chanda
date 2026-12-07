@@ -1,4 +1,5 @@
 #include "assistant_mascot.hpp"
+#include "bentwire_character.hpp"
 
 #include <QApplication>
 #include <QContextMenuEvent>
@@ -163,15 +164,32 @@ AssistantMascot::AssistantMascot()
 }
 
 void AssistantMascot::setProfessor(bool selected) {
+    bentwire.reset();
     professor = selected;
     setWindowTitle(professor ? "Эйнштейн" : "Скрепка");
     setAccessibleName(windowTitle() + ". Открыть чат помощника");
     react();
 }
 
+AssistantMascot::~AssistantMascot() = default;
+
+bool AssistantMascot::setBentwireCharacter(const QString &name, const QString &path) {
+    auto character = BentwireCharacter::load(path);
+    if (!character)
+        return false;
+    bentwire = std::move(character);
+    setWindowTitle(name);
+    setAccessibleName(name + ". Открыть чат помощника");
+    bentwire->play(responding ? BentwireCharacter::Action::Think : BentwireCharacter::Action::Show, clock.elapsed());
+    update();
+    return true;
+}
+
 void AssistantMascot::react() {
     if (clock.isValid() && clock.elapsed() - reactedAt >= 180) {
         reactedAt = clock.elapsed();
+        if (bentwire && !responding && !dragged)
+            bentwire->play(BentwireCharacter::Action::React, reactedAt);
         update();
     }
 }
@@ -200,6 +218,11 @@ void AssistantMascot::restorePosition(const QPoint &position) {
 
 void AssistantMascot::setResponding(bool active) {
     responding = active;
+    if (bentwire) {
+        bentwire->play(active ? BentwireCharacter::Action::Think : BentwireCharacter::Action::Reply, clock.elapsed());
+        update();
+        return;
+    }
     react();
 }
 
@@ -209,6 +232,10 @@ void AssistantMascot::paintEvent(QPaintEvent *) {
     painter.fillRect(rect(), Qt::transparent);
     painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
     painter.setRenderHint(QPainter::Antialiasing);
+    if (bentwire) {
+        bentwire->draw(painter, QRectF(rect()), clock.elapsed());
+        return;
+    }
     painter.scale(width() / drawingWidth, height() / drawingHeight);
     const qreal time = clock.elapsed() / 1000.0;
     const auto sinceAction = (clock.elapsed() - reactedAt) / 570.0;
@@ -236,13 +263,16 @@ void AssistantMascot::enterEvent(QEnterEvent *event) {
 
 void AssistantMascot::showEvent(QShowEvent *event) {
     animation.start();
-    react();
+    if (bentwire)
+        bentwire->play(responding ? BentwireCharacter::Action::Think : BentwireCharacter::Action::Show, clock.elapsed());
+    else
+        react();
     QWidget::showEvent(event);
 }
 
 void AssistantMascot::hideEvent(QHideEvent *event) {
     animation.stop();
-    pressed = false;
+    pressed = dragged = false;
     setCursor(Qt::OpenHandCursor);
     QWidget::hideEvent(event);
 }
@@ -278,6 +308,8 @@ void AssistantMascot::mouseMoveEvent(QMouseEvent *event) {
         return;
     if (!dragged && QGuiApplication::platformName().startsWith("wayland") && windowHandle())
         nativeMove = windowHandle()->startSystemMove();
+    if (!dragged && bentwire && !responding)
+        bentwire->play(BentwireCharacter::Action::Move, clock.elapsed());
     dragged = true;
     if (!nativeMove)
         move(dragOrigin + delta);
@@ -291,6 +323,10 @@ void AssistantMascot::mouseReleaseEvent(QMouseEvent *event) {
     if (!dragged) {
         react();
         emit chatRequested();
+    } else {
+        if (bentwire && !responding)
+            bentwire->play(BentwireCharacter::Action::Idle, clock.elapsed());
+        dragged = false;
     }
 }
 
@@ -306,13 +342,13 @@ void AssistantMascot::keyPressEvent(QKeyEvent *event) {
 void AssistantMascot::contextMenuEvent(QContextMenuEvent *event) {
     QMenu menu(this);
     auto *open = menu.addAction("Открыть чат");
-    auto *switchCharacter = menu.addAction(professor ? "Выбрать Скрепку" : "Выбрать Эйнштейна");
+    auto *switchCharacter = menu.addAction("Выбрать персонажа…");
     auto *hide = menu.addAction("Скрыть помощника");
     const auto *selected = menu.exec(event->globalPos());
     if (selected == open)
         emit chatRequested();
     else if (selected == switchCharacter)
-        emit characterRequested(!professor);
+        emit selectionRequested();
     else if (selected == hide)
         emit hideRequested();
 }

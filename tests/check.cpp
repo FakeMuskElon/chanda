@@ -1,5 +1,6 @@
 #include "assistant.hpp"
 #include "assistant_mascot.hpp"
+#include "bentwire_character.hpp"
 #include "browser.hpp"
 #include "codex.hpp"
 #include "editor.hpp"
@@ -9,6 +10,7 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QBuffer>
 #include <QClipboard>
 #include <QDropEvent>
 #include <QDialog>
@@ -24,6 +26,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QMouseEvent>
+#include <QPainter>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScopeGuard>
@@ -758,6 +761,80 @@ private slots:
         QVERIFY(!log->toPlainText().contains("Начало"));
         QCOMPARE(chat->threadId(), "assistant-thread");
     }
+
+    void bentwireCharacters() {
+        const auto folder = tmp.filePath("персонажи");
+        QVERIFY(QDir().mkpath(folder));
+        const QByteArray manifest = R"toml(
+format = 1
+family = "office97"
+[character]
+canvas = [40, 40]
+[[character.info]]
+lang = "en"
+name = "Fixture"
+[[sheets]]
+id = "a"
+file = "sheets/a.png"
+cell = [4, 4]
+count = 2
+[poses]
+0 = [["a:0", 0, 0, 40, 40]]
+1 = [["a:1", 0, 0, 40, 40]]
+[office97]
+rest_pose = 0
+[states]
+Showing = ["Appear"]
+[[animations]]
+name = "Appear"
+frames = [
+  { ms = 100, pose = 0, branch = [[2, 32768]] },
+  { ms = 100, pose = 0 },
+  { ms = 100, pose = 1 },
+]
+)toml";
+        QImage sheet(8, 4, QImage::Format_ARGB32);
+        sheet.fill(Qt::red);
+        QPainter color(&sheet);
+        color.fillRect(4, 0, 4, 4, Qt::blue);
+        color.end();
+        QByteArray image;
+        QBuffer buffer(&image);
+        QVERIFY(buffer.open(QIODevice::WriteOnly));
+        QVERIFY(sheet.save(&buffer, "PNG"));
+
+        mz_zip_archive writer{};
+        QVERIFY(mz_zip_writer_init_heap(&writer, 0, 0));
+        const auto zipGuard = qScopeGuard([&writer] { mz_zip_writer_end(&writer); });
+        QVERIFY(mz_zip_writer_add_mem(&writer, "character.toml", manifest.constData(), manifest.size(), 0));
+        QVERIFY(mz_zip_writer_add_mem(&writer, "sheets/a.png", image.constData(), image.size(), 0));
+        void *bytes = nullptr;
+        size_t length = 0;
+        QVERIFY(mz_zip_writer_finalize_heap_archive(&writer, &bytes, &length));
+        const auto dataGuard = qScopeGuard([bytes] { mz_free(bytes); });
+        const auto path = QDir(folder).filePath("fixture.bwc");
+        QVERIFY(put(path, QByteArray(static_cast<const char *>(bytes), length)));
+        QVERIFY(put(QDir(folder).filePath("broken.bwc"), "not a ZIP"));
+        QCOMPARE(BentwireCharacter::scan(folder).size(), 1);
+        QVERIFY(!BentwireCharacter::load(QDir(folder).filePath("broken.bwc")));
+        QVERIFY(Files::archiveMember(path, "character.toml", 8).isEmpty());
+
+        auto character = BentwireCharacter::load(path);
+        QVERIFY(character);
+        character->play(BentwireCharacter::Action::Show, 0);
+        QImage frame(40, 40, QImage::Format_ARGB32);
+        const auto colorAt = [&](qint64 time) {
+            frame.fill(Qt::transparent);
+            QPainter painter(&frame);
+            character->draw(painter, QRectF(frame.rect()), time);
+            painter.end();
+            return frame.pixelColor(20, 20);
+        };
+        QCOMPARE(colorAt(0), QColor(Qt::red));
+        QCOMPARE(colorAt(100), QColor(Qt::blue));
+        QCOMPARE(colorAt(200), QColor(Qt::red));
+    }
+
     void installedCodex() {
         if (!qEnvironmentVariableIsSet("LISTVA_CHECK_INSTALLED_CODEX"))
             QSKIP("Optional check against the installed Codex account");

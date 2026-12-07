@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Chanda VERSION 1.3.1 LANGUAGES C CXX)
+project(Chanda VERSION 1.4.0 LANGUAGES C CXX)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Concurrent Svg)
 qt_standard_project_setup()
@@ -9,7 +9,9 @@ target_include_directories(miniz PUBLIC third_party/miniz)
 set_target_properties(miniz PROPERTIES AUTOMOC OFF AUTOUIC OFF)
 
 add_library(listva_core STATIC src/window.cpp src/appearance.cpp src/legacy.cpp src/browser.cpp src/files.cpp src/codex.cpp src/editor.cpp src/assistant.cpp src/assistant_mascot.cpp)
+target_sources(listva_core PRIVATE src/bentwire_character.cpp)
 target_include_directories(listva_core PUBLIC src)
+target_include_directories(listva_core SYSTEM PRIVATE third_party/tomlplusplus)
 target_compile_features(listva_core PUBLIC cxx_std_20)
 target_link_libraries(listva_core PUBLIC Qt6::Widgets Qt6::Concurrent PRIVATE Qt6::Svg miniz)
 # The Codex product mark comes from the official OpenAI app's webview bundle.
@@ -57,3 +59,4 @@ qt_generate_deploy_app_script(TARGET Chanda OUTPUT_SCRIPT deploy_script NO_TRANS
 install(SCRIPT ${deploy_script})
 install(DIRECTORY third_party/notices/ DESTINATION share/Chanda/licenses)
 install(FILES third_party/miniz/LICENSE DESTINATION share/Chanda/licenses RENAME miniz.txt)
+install(FILES third_party/tomlplusplus/LICENSE DESTINATION share/Chanda/licenses RENAME tomlplusplus.txt)

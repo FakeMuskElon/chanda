@@ -59,5 +59,6 @@ QString extract(const Location &where, const Entry &entry, const QString &destin
 QString transfer(const QString &source, const QString &destination, bool move, bool replace);
 QString collisionFree(const QString &path);
 QString terminal(const QString &path);
+QByteArray archiveMember(const QString &archive, const QString &member, int maximumBytes);
 
 } // namespace Files

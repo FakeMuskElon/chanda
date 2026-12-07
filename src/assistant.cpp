@@ -1,5 +1,6 @@
 #include "assistant.hpp"
 #include "assistant_mascot.hpp"
+#include "bentwire_character.hpp"
 #include "codex.hpp"
 #include "portable.hpp"
 
@@ -7,6 +8,7 @@
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QFile>
+#include <QFileDialog>
 #include <QHBoxLayout>
 #include <QJsonDocument>
 #include <QLabel>
@@ -16,6 +18,7 @@
 #include <QStandardPaths>
 #include <QTimer>
 #include <QScreen>
+#include <QSignalBlocker>
 #include <QToolButton>
 
 QString AssistantDialog::workspace() {
@@ -62,10 +65,17 @@ AssistantDialog::AssistantDialog(const QString &folder, QWidget *parent)
     character = new QComboBox(this);
     character->setObjectName("assistantCharacter");
     character->setAccessibleName("Персонаж помощника");
-    character->addItem("Скрепка", "clip");
-    character->addItem("Эйнштейн", "einstein");
+    character->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    character->setMinimumContentsLength(12);
+    character->setMaximumWidth(195);
     header->addWidget(character);
     header->addStretch();
+    auto *import = new QToolButton(this);
+    import->setText("+");
+    import->setToolTip("Выбрать папку с персонажами Bentwire (.bwc)");
+    import->setAccessibleName(import->toolTip());
+    connect(import, &QToolButton::clicked, this, &AssistantDialog::chooseBentwireFolder);
+    header->addWidget(import);
     auto *closeBubble = new QToolButton(this);
     closeBubble->setText("×");
     closeBubble->setToolTip("Закрыть облачко");
@@ -90,11 +100,12 @@ AssistantDialog::AssistantDialog(const QString &folder, QWidget *parent)
             return;
         }
     }
-    character->setCurrentIndex(qMax(0, character->findData(saved["character"].toString())));
     chat = new Codex(directory.absolutePath(), saved, this, Codex::Mode::Assistant);
     layout->addWidget(chat, 1);
     mascot = std::make_unique<AssistantMascot>();
-    mascot->setProfessor(character->currentIndex() == 1);
+    bentwireFolder = directory.absoluteFilePath(saved["bentwireFolder"].toString("characters"));
+    populateCharacters(saved["character"].toString());
+    selectCharacter();
     const auto position = saved["clipPosition"].toArray();
     if (position.size() == 2 && position[0].isDouble() && position[1].isDouble())
         mascot->restorePosition(QPoint(position[0].toInt(), position[1].toInt()));
@@ -108,8 +119,9 @@ AssistantDialog::AssistantDialog(const QString &folder, QWidget *parent)
     connect(chat, &Codex::respondingChanged, mascot.get(), &AssistantMascot::setResponding);
     connect(mascot.get(), &AssistantMascot::chatRequested, this, &AssistantDialog::showChat);
     connect(mascot.get(), &AssistantMascot::hideRequested, this, &AssistantDialog::dismiss);
-    connect(mascot.get(), &AssistantMascot::characterRequested, this, [this](bool professor) {
-        character->setCurrentIndex(professor ? 1 : 0);
+    connect(mascot.get(), &AssistantMascot::selectionRequested, this, [this] {
+        showChat();
+        character->showPopup();
     });
     connect(mascot.get(), &AssistantMascot::positionChanged, this, [this] {
         if (isVisible())
@@ -117,8 +129,8 @@ AssistantDialog::AssistantDialog(const QString &folder, QWidget *parent)
         queueSave();
     });
     connect(chat, &Codex::promptEdited, mascot.get(), &AssistantMascot::react);
-    connect(character, &QComboBox::currentIndexChanged, this, [this](int index) {
-        mascot->setProfessor(index == 1);
+    connect(character, &QComboBox::currentIndexChanged, this, [this] {
+        selectCharacter();
         save();
     });
 }
@@ -149,6 +161,58 @@ void AssistantDialog::queueSave() {
 void AssistantDialog::noticeAction() {
     if (mascot->isVisible())
         mascot->react();
+}
+
+void AssistantDialog::populateCharacters(const QString &preferred) {
+    const QSignalBlocker blocked(character);
+    character->clear();
+    character->addItem("Скрепка", "clip");
+    character->addItem("Эйнштейн", "einstein");
+    for (const auto &choice : BentwireCharacter::scan(bentwireFolder))
+        character->addItem(choice.name, "bwc:" + choice.file);
+    character->setCurrentIndex(qMax(0, character->findData(preferred)));
+}
+
+void AssistantDialog::chooseBentwireFolder() {
+    const auto folder = QFileDialog::getExistingDirectory(this, "Папка с персонажами Bentwire",
+        QFileInfo(bentwireFolder).isDir() ? bentwireFolder : directory.absolutePath());
+    if (folder.isEmpty())
+        return;
+    const auto previousFolder = bentwireFolder;
+    const auto previous = activeCharacter;
+    bentwireFolder = folder;
+    populateCharacters("bwc:clippit.bwc");
+    if (character->count() <= 2) {
+        bentwireFolder = previousFolder;
+        populateCharacters(previous);
+        characterError = "В выбранной папке нет читаемых файлов .bwc.";
+    } else {
+        {
+            const QSignalBlocker blocked(character);
+            if (character->currentIndex() == 0)
+                character->setCurrentIndex(2);
+        }
+        if (!selectCharacter()) {
+            bentwireFolder = previousFolder;
+            populateCharacters(previous);
+        }
+    }
+    save();
+}
+
+bool AssistantDialog::selectCharacter() {
+    const auto id = character->currentData().toString();
+    characterError.clear();
+    if (!id.startsWith("bwc:")) {
+        mascot->setProfessor(id == "einstein");
+    } else if (!mascot->setBentwireCharacter(character->currentText(), QDir(bentwireFolder).filePath(id.mid(4)))) {
+        characterError = "Не удалось открыть выбранного персонажа.";
+        const QSignalBlocker blocked(character);
+        character->setCurrentIndex(qMax(0, character->findData(activeCharacter)));
+        return false;
+    }
+    activeCharacter = id;
+    return true;
 }
 
 void AssistantDialog::positionBubble() {
@@ -188,13 +252,15 @@ void AssistantDialog::save() {
     if (!chat || chat->readingHistory())
         return;
     auto saved = chat->state();
-    saved["character"] = character->currentData().toString();
+    saved["character"] = activeCharacter;
+    saved["bentwireFolder"] = directory.relativeFilePath(bentwireFolder);
     if (const auto position = mascot->savedPosition())
         saved["clipPosition"] = QJsonArray{position->x(), position->y()};
     const auto json = QJsonDocument(saved).toJson();
     QSaveFile file(directory.filePath("chat.json"));
     const bool savedOk = file.open(QIODevice::WriteOnly) && file.write(json) == json.size() && file.commit();
-    warning->setText(savedOk ? snapshotError : "Не удалось сохранить чат помощника: " + file.errorString());
+    warning->setText(savedOk ? (characterError.isEmpty() ? snapshotError : characterError) :
+        "Не удалось сохранить чат помощника: " + file.errorString());
     warning->setVisible(!warning->text().isEmpty());
 }
 

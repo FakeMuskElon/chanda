@@ -31,10 +31,14 @@ private:
     void queueSave();
     void positionBubble();
     void copyRollout(const QString &path);
+    void chooseBentwireFolder();
+    void populateCharacters(const QString &preferred = {});
+    bool selectCharacter();
 
     QDir directory;
     QLockFile lock;
-    QString openingError, snapshotError;
+    QString openingError, snapshotError, characterError, bentwireFolder;
+    QString activeCharacter = "clip";
     Codex *chat = nullptr;
     QLabel *warning = nullptr;
     QComboBox *character = nullptr;

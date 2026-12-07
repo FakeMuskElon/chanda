@@ -3,13 +3,18 @@
 #include <QElapsedTimer>
 #include <QTimer>
 #include <QWidget>
+#include <memory>
 #include <optional>
+
+class BentwireCharacter;
 
 class AssistantMascot final : public QWidget {
     Q_OBJECT
 public:
     AssistantMascot();
+    ~AssistantMascot() override;
     void setProfessor(bool selected);
+    bool setBentwireCharacter(const QString &name, const QString &path);
     void react();
     void showNear(const QWidget *anchor);
     void restorePosition(const QPoint &position);
@@ -18,7 +23,7 @@ public:
 
 signals:
     void chatRequested();
-    void characterRequested(bool professor);
+    void selectionRequested();
     void hideRequested();
     void positionChanged();
 
@@ -38,6 +43,7 @@ protected:
 private:
     QElapsedTimer clock;
     QTimer animation;
+    std::unique_ptr<BentwireCharacter> bentwire;
     std::optional<QPoint> lastPosition;
     QPoint pressPoint, dragOrigin;
     qint64 reactedAt = -1000;
