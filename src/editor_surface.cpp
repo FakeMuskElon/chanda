@@ -155,7 +155,7 @@ EditorSurface::EditorSurface(QWidget *parent) : QPlainTextEdit(parent), margin(n
     refreshTimer.setInterval(110);
     connect(&refreshTimer, &QTimer::timeout, this, &EditorSurface::rebuild);
     connect(document(), &QTextDocument::contentsChange, this, [this](int, int removed, int added) {
-        if ((removed || added) && (language == EditorLanguage::Json || language == EditorLanguage::Xml))
+        if ((removed || added) && foldingEnabled)
             refreshTimer.start();
     });
     connect(this, &QPlainTextEdit::updateRequest, margin, [this](const QRect &, int) {
@@ -163,15 +163,15 @@ EditorSurface::EditorSurface(QWidget *parent) : QPlainTextEdit(parent), margin(n
     });
 }
 
-EditorLanguage EditorSurface::configureSyntax(const QString &path, QStringView text) {
+EditorLanguage EditorSurface::configureSyntax(const QString &path, QStringView text, bool allowFolding) {
     language = editorLanguage(path, text);
     delete highlighter;
     highlighter = nullptr;
     if (language != EditorLanguage::Plain)
         highlighter = new EditorHighlighter(document(), language, palette().color(QPalette::Base));
-    const bool folds = language == EditorLanguage::Json || language == EditorLanguage::Xml;
-    margin->setVisible(folds);
-    setViewportMargins(folds ? marginWidth : 0, 0, 0, 0);
+    foldingEnabled = allowFolding && (language == EditorLanguage::Json || language == EditorLanguage::Xml);
+    margin->setVisible(foldingEnabled);
+    setViewportMargins(foldingEnabled ? marginWidth : 0, 0, 0, 0);
     placeMargin();
     folded.clear();
     rebuild();
@@ -181,7 +181,7 @@ EditorLanguage EditorSurface::configureSyntax(const QString &path, QStringView t
 void EditorSurface::rebuild() {
     refreshTimer.stop();
     regions.clear();
-    if (language != EditorLanguage::Json && language != EditorLanguage::Xml) {
+    if (!foldingEnabled) {
         applyFolds();
         return;
     }

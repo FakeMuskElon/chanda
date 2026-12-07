@@ -2,6 +2,8 @@
 #include "editor_surface.hpp"
 
 #include <QAction>
+#include <QApplication>
+#include <QClipboard>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -19,6 +21,7 @@
 #include <QStyle>
 #include <QToolBar>
 #include <QToolButton>
+#include <memory>
 #include <optional>
 
 namespace {
@@ -71,6 +74,15 @@ TextEditor::TextEditor(const QString &path, QWidget *parent)
     edit->setAccessibleName("Текст файла");
     edit->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     edit->setLineWrapMode(QPlainTextEdit::NoWrap);
+    edit->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(edit, &QWidget::customContextMenuRequested, this, [this](const QPoint &point) {
+        const std::unique_ptr<QMenu> menu(edit->createStandardContextMenu());
+        menu->addSeparator();
+        menu->addAction("Копировать путь", this, [this] {
+            QApplication::clipboard()->setText(QDir::toNativeSeparators(filePath));
+        });
+        menu->exec(edit->viewport()->mapToGlobal(point));
+    });
     setFocusProxy(edit);
 
     auto action = [this, toolbar](const QString &label, QStyle::StandardPixmap icon, const QKeySequence &keys) {

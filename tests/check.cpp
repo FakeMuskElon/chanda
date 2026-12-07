@@ -389,6 +389,18 @@ private slots:
                     return range.format.foreground().color();
             return QColor{};
         };
+        const auto cppFile = tmp.filePath("includes.cpp");
+        QVERIFY(put(cppFile, "#include <QComboBox>\n  # include \"portable.hpp\" // comment\n#ifdef Q_OS_WIN\n"));
+        TextEditor cpp(cppFile);
+        QCOMPARE(cpp.load(), QString{});
+        auto *cppSource = cpp.findChild<QPlainTextEdit *>("editorText");
+        QVERIFY(cppSource);
+        QVERIFY(colorAt(cppSource, 0, 0).isValid());
+        QVERIFY(colorAt(cppSource, 0, 11).isValid());
+        QVERIFY(colorAt(cppSource, 0, 0) != colorAt(cppSource, 0, 11));
+        QCOMPARE(colorAt(cppSource, 0, 11), colorAt(cppSource, 1, 16));
+        QCOMPARE(colorAt(cppSource, 0, 0), colorAt(cppSource, 2, 0));
+        QVERIFY(!cpp.modified());
         const auto pythonFile = tmp.filePath("sample.py");
         QVERIFY(put(pythonFile, "def sample():\n    \"\"\"a string\n    return 17\n    \"\"\"\n    return 17 # true\n"));
         TextEditor python(pythonFile);
@@ -462,6 +474,74 @@ private slots:
         QVERIFY(markupEdit->document()->findBlockByNumber(5).isVisible());
         QCOMPARE(markupEdit->toPlainText().toUtf8(), xml);
         QVERIFY(!markup.modified());
+    }
+
+    void previewAndCopyPathMenus() {
+        QTemporaryDir folder(tmp.filePath("preview-copy-XXXXXX"));
+        QVERIFY(folder.isValid());
+        const auto path = folder.filePath("headers.cpp");
+        const auto other = folder.filePath("plain.txt");
+        QVERIFY(put(path, "#include <QComboBox>\n"));
+        QVERIFY(put(other, "normal text"));
+        Window window(folder.path());
+        window.show();
+        auto *tabs = window.findChild<QTabWidget *>("mainTabs");
+        auto *view = tabs->currentWidget()->findChild<QTableView *>("fileList");
+        auto *preview = tabs->currentWidget()->findChild<QPlainTextEdit *>("previewText");
+        QVERIFY(view && preview);
+        QTRY_COMPARE(view->model()->rowCount(), 2);
+        int cppRow = 0;
+        if (view->model()->index(0, 0).data().toString() != "headers.cpp")
+            cppRow = 1;
+        const auto index = view->model()->index(cppRow, 0);
+        view->selectRow(cppRow);
+        if (!preview->isVisible()) {
+            view->setFocus();
+            QTest::keyClick(view, Qt::Key_P, Qt::AltModifier);
+        }
+        QTRY_VERIFY(preview->document()->begin().text().startsWith("#include"));
+        QTRY_VERIFY(!preview->document()->begin().layout()->formats().isEmpty());
+
+        const auto requestPath = [](QWidget *widget, const QPoint &point, const QString &label) {
+            bool triggered = false;
+            QTimer choose;
+            choose.setSingleShot(true);
+            QObject::connect(&choose, &QTimer::timeout, widget, [&] {
+                for (auto *top : QApplication::topLevelWidgets()) {
+                    auto *menu = qobject_cast<QMenu *>(top);
+                    if (!menu || !menu->isVisible())
+                        continue;
+                    for (auto *action : menu->actions()) {
+                        if (action->text() == label) {
+                            action->trigger();
+                            triggered = true;
+                            break;
+                        }
+                    }
+                    menu->close();
+                }
+            });
+            choose.start(0);
+            widget->customContextMenuRequested(point);
+            return triggered;
+        };
+        const auto position = view->visualRect(index).center();
+        QVERIFY(requestPath(view, position, "Копировать путь"));
+        QCOMPARE(QApplication::clipboard()->text(), QDir::toNativeSeparators(path));
+        view->selectionModel()->select(view->model()->index(1 - cppRow, 0),
+                                       QItemSelectionModel::Select | QItemSelectionModel::Rows);
+        QVERIFY(requestPath(view, position, "Копировать пути"));
+        auto copied = QApplication::clipboard()->text().split('\n');
+        copied.sort();
+        auto expected = QStringList{QDir::toNativeSeparators(path), QDir::toNativeSeparators(other)};
+        expected.sort();
+        QCOMPARE(copied, expected);
+
+        window.openTextFile(path);
+        auto *edit = tabs->currentWidget()->findChild<QPlainTextEdit *>("editorText");
+        QVERIFY(edit);
+        QVERIFY(requestPath(edit, QPoint(10, 10), "Копировать путь"));
+        QCOMPARE(QApplication::clipboard()->text(), QDir::toNativeSeparators(path));
     }
 
     void textEditorUnicode_data() {

@@ -12,7 +12,7 @@ class FoldMargin;
 class EditorSurface final : public QPlainTextEdit {
 public:
     explicit EditorSurface(QWidget *parent);
-    EditorLanguage configureSyntax(const QString &path, QStringView text);
+    EditorLanguage configureSyntax(const QString &path, QStringView text, bool allowFolding = true);
     void foldAll(bool collapse);
     void reveal(const QTextCursor &cursor);
 
@@ -38,4 +38,5 @@ private:
     QMap<int, Region> regions;
     QMap<int, QTextCursor> folded;
     bool hasHiddenBlocks = false;
+    bool foldingEnabled = false;
 };

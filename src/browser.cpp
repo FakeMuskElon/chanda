@@ -1,4 +1,5 @@
 #include "browser.hpp"
+#include "editor_surface.hpp"
 #include "appearance.hpp"
 #include "window.hpp"
 
@@ -284,7 +285,7 @@ Browser::Browser(Window *owner, const QString &path, const QJsonObject &saved) :
     image = new QLabel(previewPane);
     image->setAlignment(Qt::AlignCenter);
     image->setMinimumSize(20, 20);
-    previewText = new QPlainTextEdit(previewPane);
+    previewText = new EditorSurface(previewPane);
     previewText->setObjectName("previewText");
     previewText->setReadOnly(true);
     previewText->setFrameShape(QFrame::NoFrame);
@@ -747,7 +748,7 @@ void Browser::updatePreview() {
         return;
     const auto place = location;
     auto *job = new QFutureWatcher<Files::Preview>(this);
-    connect(job, &QFutureWatcher<Files::Preview>::finished, this, [this, job, id] {
+    connect(job, &QFutureWatcher<Files::Preview>::finished, this, [this, job, id, name = entry.name] {
         const auto result = job->result();
         job->deleteLater();
         if (id != previewId)
@@ -758,6 +759,7 @@ void Browser::updatePreview() {
             image->show();
         }
         previewText->setPlainText(result.text);
+        previewText->configureSyntax(name, result.text, /*allowFolding=*/false);
     });
     job->setFuture(QtConcurrent::run([place, entry] { return Files::preview(place, entry); }));
 }
@@ -884,6 +886,8 @@ void Browser::contextMenu(const QPoint &point) {
         if (!location.archive && entry.directory)
             menu.addAction("Открыть в командной строке", this, [this, entry] { showTerminal(entry.path); });
     }
+    if (!items.isEmpty())
+        menu.addAction(items.size() == 1 ? "Копировать путь" : "Копировать пути", this, &Browser::copyPaths);
     if (!location.archive) {
         if (items.isEmpty()) {
             menu.addAction("Новый файл…", this, [this] { create(false); });

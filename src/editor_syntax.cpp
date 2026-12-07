@@ -169,6 +169,10 @@ EditorHighlighter::EditorHighlighter(QTextDocument *document, EditorLanguage lan
         const auto words = QString::fromLatin1(profile->words).split(' ', Qt::SkipEmptyParts);
         keywords = QSet<QString>(words.cbegin(), words.cend());
         QStringList groups;
+        if (language == Lang::Cpp) {
+            groups << QStringLiteral(R"cpp(^[ \t]*(?<include>#[ \t]*(?:include_next|include|import|embed)\b)[ \t]*(?<header><[^>\n]+>|"[^"\n]+"))cpp")
+                   << QStringLiteral(R"cpp(^[ \t]*(?<directive>#[ \t]*[A-Za-z_][A-Za-z_0-9]*))cpp");
+        }
         if (*profile->block)
             groups << "(?<block>" + QRegularExpression::escape(QString::fromLatin1(profile->block)) + ")";
         if (*profile->line)
@@ -245,7 +249,12 @@ void EditorHighlighter::highlightCode(const QString &text) {
             break;
         const auto start = match.capturedStart();
         offset = match.capturedEnd();
-        if (match.capturedStart("line") >= 0) {
+        if (match.capturedStart("include") >= 0) {
+            color(match.capturedStart("include"), match.capturedLength("include"), Keyword);
+            color(match.capturedStart("header"), match.capturedLength("header"), Literal);
+        } else if (match.capturedStart("directive") >= 0) {
+            color(match.capturedStart("directive"), match.capturedLength("directive"), Keyword);
+        } else if (match.capturedStart("line") >= 0) {
             color(start, text.size() - start, Comment);
         } else if (match.capturedStart("block") >= 0 || match.capturedStart("quoted") >= 0) {
             state = match.capturedStart("block") >= 0 ? 1 : endMarkers.indexOf(match.captured("quoted"), 2);

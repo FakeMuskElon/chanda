@@ -14,7 +14,7 @@ class QSplitter;
 class QTimer;
 class QToolBar;
 class QToolButton;
-class QPlainTextEdit;
+class EditorSurface;
 class BrowserView;
 class EntryModel;
 class EntrySort;
@@ -87,7 +87,7 @@ private:
     QTimer *delay = nullptr, *previewDelay = nullptr;
     QSplitter *split = nullptr;
     QLabel *caption = nullptr, *summary = nullptr, *image = nullptr, *details = nullptr;
-    QPlainTextEdit *previewText = nullptr;
+    EditorSurface *previewText = nullptr;
     QWidget *previewPane = nullptr, *filterPane = nullptr;
     QHash<QString, QCheckBox *> types;
 };
