@@ -43,9 +43,11 @@ const QList<QPair<QString, QStringList>> types = {
     {"Аудио", {"mp3", "flac", "wav", "aac", "ogg", "m4a", "opus", "oga", "wma", "aiff"}},
     {"Видео", {"mp4", "mkv", "avi", "mov", "webm", "wmv", "m4v", "mpeg", "mpg", "mts", "m2ts"}},
     {"Архивы", {"zip", "7z", "rar", "tar", "gz", "xz", "bz2", "zst", "tgz"}},
-    {"Код", {"c", "cc", "cpp", "cxx", "h", "hpp", "cs", "rs", "go", "py", "js", "ts",
-             "jsx", "tsx", "html", "css", "json", "xml", "yml", "yaml", "sh", "ps1", "sql",
-             "java", "kt", "rb", "php", "toml", "cmake", "htm", "xaml", "bat", "cmd"}},
+    {"Код", {"c", "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx", "cs", "rs", "go", "py", "pyw", "js",
+             "mjs", "cjs", "ts", "jsx", "tsx", "html", "htm", "xhtml", "css", "scss", "less", "json",
+             "jsonc", "geojson", "ipynb", "xml", "xsl", "xslt", "xsd", "xaml", "ui", "qrc", "plist",
+             "yml", "yaml", "sh", "bash", "zsh", "fish", "ps1", "psm1", "psd1", "sql", "java", "kt",
+             "kts", "scala", "rb", "php", "lua", "toml", "cmake", "bat", "cmd"}},
     {"Программы", {"exe", "msi", "appimage", "dmg", "deb", "rpm"}}
 };
 

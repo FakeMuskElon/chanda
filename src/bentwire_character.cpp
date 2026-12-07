@@ -164,8 +164,9 @@ std::unique_ptr<BentwireCharacter> BentwireCharacter::load(const QString &archiv
                 if (!animation)
                     continue;
                 const auto *frames = (*animation)["frames"].as_array();
-                const auto name = string((*animation)["name"]).toLower();
-                if (!frames || frames->empty() || name.isEmpty())
+                const auto label = string((*animation)["name"]);
+                const auto name = label.toLower();
+                if (!frames || frames->empty() || name.isEmpty() || character->animations.contains(name))
                     continue;
                 Animation result;
                 for (const auto &raw : *frames) {
@@ -197,6 +198,7 @@ std::unique_ptr<BentwireCharacter> BentwireCharacter::load(const QString &archiv
                     result.append(std::move(current));
                 }
                 character->animations.insert(name, std::move(result));
+                character->names.append(label);
             }
         }
         if (const auto *states = data["states"].as_table()) {
@@ -235,6 +237,8 @@ QStringList BentwireCharacter::candidates(Action event) const {
 
 void BentwireCharacter::play(Action event, qint64 now) {
     action = event;
+    if (manual)
+        return;
     playing = nullptr;
     frame = 0;
     nextFrame = now + 380;
@@ -244,11 +248,37 @@ void BentwireCharacter::play(Action event, qint64 now) {
             choices->at(QRandomGenerator::global()->bounded(int(choices->size()))) : key;
         const auto animation = animations.constFind(name);
         if (animation != animations.cend()) {
-            playing = &animation.value();
-            nextFrame = now + qMax(0, playing->first().duration);
+            start(animation.value(), now);
             break;
         }
     }
+}
+
+QStringList BentwireCharacter::animationNames() const {
+    auto sorted = names;
+    sorted.sort(Qt::CaseInsensitive);
+    return sorted;
+}
+
+void BentwireCharacter::playNamed(const QString &name, qint64 now) {
+    const auto animation = animations.constFind(name.toLower());
+    if (animation == animations.cend())
+        return;
+    manual = true;
+    start(animation.value(), now);
+}
+
+void BentwireCharacter::stopManual(qint64 now) {
+    if (manual) {
+        manual = false;
+        play(action == Action::Think ? Action::Think : Action::Idle, now);
+    }
+}
+
+void BentwireCharacter::start(const Animation &animation, qint64 now) {
+    playing = &animation;
+    frame = 0;
+    nextFrame = now + playing->first().duration;
 }
 
 void BentwireCharacter::advance(qint64 now) {
@@ -276,6 +306,7 @@ void BentwireCharacter::advance(qint64 now) {
         }
         if (target >= playing->size()) {
             playing = nullptr;
+            manual = false;
             nextFrame = now + (action == Action::Think ? 180 : 750);
             break;
         }

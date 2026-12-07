@@ -6,8 +6,8 @@
 class QAction;
 class QLabel;
 class QLineEdit;
-class QPlainTextEdit;
 class QShortcut;
+class EditorSurface;
 
 class TextEditor final : public QWidget {
     Q_OBJECT
@@ -31,14 +31,16 @@ private:
     void updateFormat();
 
     QString filePath;
+    QString syntaxName;
     QByteArray diskHash;
     QStringConverter::Encoding encoding = QStringConverter::Utf8;
     QString eol = QStringLiteral("\n");
     bool bom = false, mixedEol = false;
-    QPlainTextEdit *edit = nullptr;
+    EditorSurface *edit = nullptr;
     QAction *saveAction = nullptr;
     QShortcut *closeFind = nullptr;
     QWidget *findBar = nullptr;
     QLineEdit *query = nullptr;
     QLabel *findStatus = nullptr, *format = nullptr;
+    QAction *structureAction = nullptr;
 };

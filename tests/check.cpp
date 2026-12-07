@@ -11,6 +11,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QBuffer>
+#include <QContextMenuEvent>
 #include <QClipboard>
 #include <QDropEvent>
 #include <QDialog>
@@ -36,6 +37,8 @@
 #include <QTableView>
 #include <QTemporaryDir>
 #include <QTextBrowser>
+#include <QTextBlock>
+#include <QTextLayout>
 #include <QTimer>
 #include <QToolBar>
 #include <QtTest>
@@ -378,6 +381,89 @@ private slots:
         QVERIFY(restoredEdit);
         QCOMPARE(restoredEdit->toPlainText(), "Заголовок\nРаз два\nТретья строка\nЕщё");
     }
+    void editorSyntaxAndFolds() {
+        const auto colorAt = [](QPlainTextEdit *edit, int row, int column) {
+            const auto block = edit->document()->findBlockByNumber(row);
+            for (const auto &range : block.layout()->formats())
+                if (column >= range.start && column < range.start + range.length)
+                    return range.format.foreground().color();
+            return QColor{};
+        };
+        const auto pythonFile = tmp.filePath("sample.py");
+        QVERIFY(put(pythonFile, "def sample():\n    \"\"\"a string\n    return 17\n    \"\"\"\n    return 17 # true\n"));
+        TextEditor python(pythonFile);
+        QCOMPARE(python.load(), QString{});
+        auto *source = python.findChild<QPlainTextEdit *>("editorText");
+        QVERIFY(source);
+        QVERIFY(colorAt(source, 0, 0).isValid());
+        QVERIFY(colorAt(source, 0, 0) != colorAt(source, 0, 4));
+        QCOMPARE(colorAt(source, 1, 7), colorAt(source, 2, 4));
+        QVERIFY(colorAt(source, 2, 4) != colorAt(source, 4, 4));
+        QVERIFY(colorAt(source, 4, 11) != colorAt(source, 4, 14));
+        QVERIFY(!python.modified());
+
+        const auto jsonFile = tmp.filePath("sample.jsonc");
+        const QByteArray json("{\n  \"items\": [\n    \"a bracket: ]\",\n    /* } */\n    \"needle\"\n  ]\n}\n");
+        QVERIFY(put(jsonFile, json));
+        QVERIFY(Files::opensAsText(jsonFile));
+        TextEditor editor(jsonFile);
+        QCOMPARE(editor.load(), QString{});
+        editor.resize(590, 420);
+        editor.show();
+        auto *edit = editor.findChild<QPlainTextEdit *>("editorText");
+        auto *margin = editor.findChild<QWidget *>("editorFoldMargin");
+        QVERIFY(edit && margin && margin->isVisible());
+        const auto visible = [edit](int row) { return edit->document()->findBlockByNumber(row).isVisible(); };
+        const auto toggle = [edit, margin](int row) {
+            const QTextCursor cursor(edit->document()->findBlockByNumber(row));
+            const auto y = edit->cursorRect(cursor).center().y();
+            QTest::mouseClick(margin, Qt::LeftButton, Qt::NoModifier, QPoint(10, y));
+        };
+        QVERIFY(colorAt(edit, 1, 3) != colorAt(edit, 2, 5));
+        toggle(1);
+        QVERIFY(!visible(2) && !visible(4) && visible(5));
+        toggle(0);
+        QVERIFY(!visible(1) && visible(6));
+        toggle(0);
+        QVERIFY(visible(1) && !visible(4));
+        QCOMPARE(edit->toPlainText().toUtf8(), json);
+        QVERIFY(!editor.modified());
+
+        QTextCursor start(edit->document());
+        start.insertText("\n");
+        QTRY_VERIFY(!visible(5) && visible(6));
+        QTest::keyClick(edit, Qt::Key_F, Qt::ControlModifier);
+        auto *query = editor.findChild<QLineEdit *>("editorFind");
+        QVERIFY(query);
+        query->setText("needle");
+        QTest::keyClick(query, Qt::Key_Return);
+        QVERIFY(visible(5));
+        QCOMPARE(edit->textCursor().selectedText(), "needle");
+        editor.findChild<QAction *>("editorSave")->trigger();
+        QCOMPARE(get(jsonFile), QByteArray("\n") + json);
+
+        const auto xmlFile = tmp.filePath("markup.xml");
+        const QByteArray xml("<?xml version=\"1.0\"?>\n<!DOCTYPE root [<!ELEMENT root ANY>]>\n"
+            "<root attr='>'>\n  <!-- <wrong> -->\n  <ns:child xmlns:ns=\"urn:test\">\n"
+            "    <![CDATA[</root>]]>\n    <simple/>\n  </ns:child>\n</root>\n");
+        QVERIFY(put(xmlFile, xml));
+        TextEditor markup(xmlFile);
+        QCOMPARE(markup.load(), QString{});
+        auto *markupEdit = markup.findChild<QPlainTextEdit *>("editorText");
+        auto *fold = markup.findChild<QAction *>("editorFoldAll");
+        auto *unfold = markup.findChild<QAction *>("editorUnfoldAll");
+        QVERIFY(markupEdit && fold && unfold);
+        QVERIFY(colorAt(markupEdit, 2, 1).isValid());
+        QVERIFY(colorAt(markupEdit, 2, 1) != colorAt(markupEdit, 2, 12));
+        fold->trigger();
+        QVERIFY(!markupEdit->document()->findBlockByNumber(5).isVisible());
+        QVERIFY(markupEdit->document()->findBlockByNumber(8).isVisible());
+        unfold->trigger();
+        QVERIFY(markupEdit->document()->findBlockByNumber(5).isVisible());
+        QCOMPARE(markupEdit->toPlainText().toUtf8(), xml);
+        QVERIFY(!markup.modified());
+    }
+
     void textEditorUnicode_data() {
         QTest::addColumn<QByteArray>("originalHex");
         QTest::addColumn<QByteArray>("extraHex");
@@ -686,6 +772,22 @@ private slots:
             QVERIFY(mascot->windowFlags().testFlag(Qt::WindowStaysOnTopHint));
             const auto still = mascot->grab().toImage();
             QTRY_VERIFY(still != mascot->grab().toImage());
+            bool animationMenuWorked = false;
+            QTimer::singleShot(0, mascot, [mascot, &animationMenuWorked] {
+                if (auto *menu = mascot->findChild<QMenu *>("assistantAnimations")) {
+                    if (!menu->actions().isEmpty()) {
+                        animationMenuWorked = menu->actions().first()->text() == "Кивнуть";
+                        menu->actions().first()->trigger();
+                    }
+                    menu->parentWidget()->close();
+                } else if (auto *outer = mascot->findChild<QMenu *>()) {
+                    outer->close();
+                }
+            });
+            const auto point = mascot->rect().center();
+            QContextMenuEvent context(QContextMenuEvent::Mouse, point, mascot->mapToGlobal(point));
+            QApplication::sendEvent(mascot, &context);
+            QVERIFY(animationMenuWorked);
             for (const auto *combo : chat->findChildren<QComboBox *>())
                 QVERIFY(combo->isHidden());
             auto *prompt = chat->findChild<QPlainTextEdit *>("codexInput");
@@ -833,6 +935,13 @@ frames = [
         QCOMPARE(colorAt(0), QColor(Qt::red));
         QCOMPARE(colorAt(100), QColor(Qt::blue));
         QCOMPARE(colorAt(200), QColor(Qt::red));
+        QCOMPARE(character->animationNames(), QStringList{"Appear"});
+        character->playNamed("Appear", 500);
+        QVERIFY(character->playingManually());
+        character->play(BentwireCharacter::Action::Think, 510);
+        QCOMPARE(colorAt(600), QColor(Qt::blue));
+        character->stopManual(601);
+        QVERIFY(!character->playingManually());
     }
 
     void installedCodex() {

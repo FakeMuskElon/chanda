@@ -13,6 +13,7 @@
 #include <QScreen>
 #include <QWindow>
 #include <cmath>
+#include <numbers>
 
 namespace {
 constexpr qreal drawingWidth = 128;
@@ -165,6 +166,7 @@ AssistantMascot::AssistantMascot()
 
 void AssistantMascot::setProfessor(bool selected) {
     bentwire.reset();
+    motion = Motion::None;
     professor = selected;
     setWindowTitle(professor ? "Эйнштейн" : "Скрепка");
     setAccessibleName(windowTitle() + ". Открыть чат помощника");
@@ -238,8 +240,13 @@ void AssistantMascot::paintEvent(QPaintEvent *) {
     }
     painter.scale(width() / drawingWidth, height() / drawingHeight);
     const qreal time = clock.elapsed() / 1000.0;
+    const auto manualTime = (clock.elapsed() - motionStarted) / 1000.0;
+    if (motion != Motion::None && manualTime >= (motion == Motion::Think ? 3.0 : 1.0))
+        motion = Motion::None;
+    const bool thinking = motion == Motion::Think || (motion == Motion::None && responding);
     const auto sinceAction = (clock.elapsed() - reactedAt) / 570.0;
-    const auto bounce = sinceAction < 1 ? 12 * std::sin(sinceAction * 3.141592653589793) : 0;
+    const auto bounce = motion == Motion::Jump ? 19 * std::sin(manualTime * std::numbers::pi) :
+        motion == Motion::None && sinceAction < 1 ? 12 * std::sin(sinceAction * std::numbers::pi) : 0;
     QPointF look;
     if (underMouse()) {
         const auto offset = mapFromGlobal(QCursor::pos()) - rect().center();
@@ -247,13 +254,15 @@ void AssistantMascot::paintEvent(QPaintEvent *) {
     }
     drawShadow(painter);
     painter.translate(64, 131);
-    painter.rotate(pressed && dragged ? 13 : responding ? -7 + 7 * std::sin(time * 5) : 5 * std::sin(time * 2.8));
+    const auto angle = motion == Motion::Nod ? 11 * std::sin(manualTime * 2 * std::numbers::pi) :
+        thinking ? -7 + 7 * std::sin(time * 5) : 5 * std::sin(time * 2.8);
+    painter.rotate(pressed && dragged ? 13 : angle);
     painter.translate(-64, -131 - bounce - (2 + 2 * std::sin(time * 2.8)));
     if (professor)
         drawProfessor(painter);
     else
         drawClip(painter);
-    drawFace(painter, time, responding, bounce, look, professor);
+    drawFace(painter, time, thinking, bounce, look, professor);
 }
 
 void AssistantMascot::enterEvent(QEnterEvent *event) {
@@ -273,6 +282,9 @@ void AssistantMascot::showEvent(QShowEvent *event) {
 void AssistantMascot::hideEvent(QHideEvent *event) {
     animation.stop();
     pressed = dragged = false;
+    motion = Motion::None;
+    if (bentwire)
+        bentwire->stopManual(clock.elapsed());
     setCursor(Qt::OpenHandCursor);
     QWidget::hideEvent(event);
 }
@@ -343,6 +355,46 @@ void AssistantMascot::contextMenuEvent(QContextMenuEvent *event) {
     QMenu menu(this);
     auto *open = menu.addAction("Открыть чат");
     auto *switchCharacter = menu.addAction("Выбрать персонажа…");
+    auto *animations = menu.addMenu("Анимации");
+    animations->setObjectName("assistantAnimations");
+    if (bentwire) {
+        const auto names = bentwire->animationNames();
+        if (names.isEmpty()) {
+            animations->addAction("Нет анимаций")->setEnabled(false);
+        } else {
+            // Group long lists so every item is reachable without scrolling a desktop-sized menu.
+            constexpr qsizetype pageSize = 18;
+            for (qsizetype first = 0; first < names.size(); first += pageSize) {
+                const auto last = qMin(first + pageSize, names.size());
+                auto *group = names.size() <= pageSize ? animations :
+                    animations->addMenu(QString("%1 – %2").arg(names.at(first), names.at(last - 1)));
+                for (qsizetype i = first; i < last; ++i) {
+                    const auto name = names.at(i);
+                    group->addAction(QString(name).replace("&", "&&"), this, [this, name] {
+                        bentwire->playNamed(name, clock.elapsed());
+                        update();
+                    });
+                }
+            }
+        }
+    } else {
+        const QList<QPair<QString, Motion>> choices{
+            {"Кивнуть", Motion::Nod}, {"Подпрыгнуть", Motion::Jump}, {"Задуматься", Motion::Think}};
+        for (const auto &[label, choice] : choices) {
+            animations->addAction(label, this, [this, choice] {
+                motion = choice;
+                motionStarted = clock.elapsed();
+                update();
+            });
+        }
+    }
+    animations->addSeparator();
+    animations->addAction("Остановить", this, [this] {
+        motion = Motion::None;
+        if (bentwire)
+            bentwire->stopManual(clock.elapsed());
+        update();
+    });
     auto *hide = menu.addAction("Скрыть помощника");
     const auto *selected = menu.exec(event->globalPos());
     if (selected == open)

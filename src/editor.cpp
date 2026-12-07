@@ -1,4 +1,5 @@
 #include "editor.hpp"
+#include "editor_surface.hpp"
 
 #include <QAction>
 #include <QCryptographicHash>
@@ -9,6 +10,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -64,7 +66,7 @@ TextEditor::TextEditor(const QString &path, QWidget *parent)
     toolbar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     layout->addWidget(toolbar);
 
-    edit = new QPlainTextEdit(this);
+    edit = new EditorSurface(this);
     edit->setObjectName("editorText");
     edit->setAccessibleName("Текст файла");
     edit->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
@@ -99,6 +101,17 @@ TextEditor::TextEditor(const QString &path, QWidget *parent)
     connect(wrap, &QAction::toggled, this, [this](bool enabled) {
         edit->setLineWrapMode(enabled ? QPlainTextEdit::WidgetWidth : QPlainTextEdit::NoWrap);
     });
+    auto *structure = new QToolButton(toolbar);
+    structure->setText("Структура");
+    structure->setPopupMode(QToolButton::InstantPopup);
+    auto *foldMenu = new QMenu(structure);
+    auto *foldAll = foldMenu->addAction("Свернуть все", this, [this] { edit->foldAll(true); });
+    foldAll->setObjectName("editorFoldAll");
+    auto *unfoldAll = foldMenu->addAction("Развернуть все", this, [this] { edit->foldAll(false); });
+    unfoldAll->setObjectName("editorUnfoldAll");
+    structure->setMenu(foldMenu);
+    structureAction = toolbar->insertWidget(wrap, structure);
+    structureAction->setVisible(false);
 
     findBar = new QWidget(this);
     findBar->setObjectName("editorFindBar");
@@ -198,6 +211,9 @@ QString TextEditor::load() {
     edit->setPlainText(text);
     if (documentText(*edit) != text)
         return "Файл содержит разделители строк, которые редактор не может сохранить.";
+    const auto language = edit->configureSyntax(filePath, text);
+    syntaxName = editorLanguageLabel(language);
+    structureAction->setVisible(language == EditorLanguage::Json || language == EditorLanguage::Xml);
     diskHash = hash(bytes);
     updateFormat();
     return {};
@@ -299,6 +315,7 @@ void TextEditor::find(bool backwards) {
     if (match.isNull())
         match = edit->document()->find(query->text(), backwards ? edit->document()->characterCount() - 1 : 0, flags);
     if (!match.isNull()) {
+        edit->reveal(match);
         edit->setTextCursor(match);
         edit->ensureCursorVisible();
     }
@@ -309,5 +326,6 @@ void TextEditor::updateFormat() {
     const QString ending = eol == "\r\n" ? "CRLF" : eol == "\r" ? "CR" : "LF";
     format->setText(QString::fromLatin1(QStringConverter::nameForEncoding(encoding))
                     + (bom ? " BOM" : "") + " · "
-                    + (mixedEol ? "Смешанные окончания строк → " + ending + " при сохранении" : ending));
+                    + (mixedEol ? "Смешанные окончания строк → " + ending + " при сохранении" : ending)
+                    + (syntaxName.isEmpty() ? QString{} : " · " + syntaxName));
 }

@@ -41,11 +41,14 @@ protected:
     void contextMenuEvent(QContextMenuEvent *event) override;
 
 private:
+    enum class Motion { None, Nod, Jump, Think };
     QElapsedTimer clock;
     QTimer animation;
     std::unique_ptr<BentwireCharacter> bentwire;
     std::optional<QPoint> lastPosition;
     QPoint pressPoint, dragOrigin;
     qint64 reactedAt = -1000;
+    qint64 motionStarted = 0;
+    Motion motion = Motion::None;
     bool pressed = false, dragged = false, nativeMove = false, responding = false, professor = false;
 };
