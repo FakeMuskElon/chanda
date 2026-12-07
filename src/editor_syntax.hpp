@@ -24,7 +24,7 @@ protected:
 
 private:
     using Color = Appearance::SyntaxToken;
-    using enum Color;
+    using enum Appearance::SyntaxToken;
     void color(qsizetype position, qsizetype length, Color kind);
     void highlightCode(const QString &text);
     void highlightMarkup(const QString &text);

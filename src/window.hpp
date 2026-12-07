@@ -17,6 +17,9 @@ class Codex;
 class AssistantDialog;
 class PerformanceWidget;
 class TextEditor;
+#ifdef CHANDA_WEB_BROWSER
+class WebRuntime;
+#endif
 
 class Window final : public QMainWindow {
     Q_OBJECT
@@ -39,6 +42,10 @@ private:
     void updateFavorites();
     void closeTab(int index);
     void openSettings();
+#ifdef CHANDA_WEB_BROWSER
+    void setWebEnabled(bool enabled);
+    void openWeb();
+#endif
     void showCodexHistory();
     void showAssistant();
     void syncChatName(const QString &id, const QString &name);
@@ -55,6 +62,11 @@ private:
     Codex *historyClient = nullptr;
     AssistantDialog *assistant = nullptr;
     PerformanceWidget *performanceWidget = nullptr;
+#ifdef CHANDA_WEB_BROWSER
+    WebRuntime *webRuntime = nullptr;
+    QToolButton *webButton = nullptr;
+    QPointer<QWidget> webTab;
+#endif
     QListWidget *favorites = nullptr;
     QHash<TextEditor *, QPointer<Browser>> editorOrigins;
     QStringList favoritePaths;

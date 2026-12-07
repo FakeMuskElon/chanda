@@ -34,6 +34,7 @@
 #include <QScopeGuard>
 #include <QSettings>
 #include <QSplitter>
+#include <QStatusBar>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTableView>
@@ -45,6 +46,10 @@
 #include <QToolBar>
 #include <QtTest>
 #include <iostream>
+#ifdef CHANDA_WEB_BROWSER
+#include <QTcpServer>
+#include <QTcpSocket>
+#endif
 
 namespace {
 bool put(const QString &path, const QByteArray &data) {
@@ -1197,6 +1202,78 @@ frames = [
         QVERIFY(!character->playingManually());
     }
 
+#ifdef CHANDA_WEB_BROWSER
+    void webBrowserSettings() {
+        QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++");
+        prefs.remove("web");
+        const auto cleanup = qScopeGuard([&] { prefs.remove("web"); });
+        Window window(tmp.path());
+        window.show();
+        auto *quickWeb = window.findChild<QToolButton *>("quickWeb");
+        QVERIFY(quickWeb && quickWeb->isHidden());
+        auto *settingsButton = window.findChild<QToolButton *>("settingsButton");
+        settingsButton->click();
+        auto *settings = window.findChild<QDialog *>("appSettings");
+        QVERIFY(settings);
+        auto *option = settings->findChild<QCheckBox *>("enableWebBrowser");
+        auto *status = settings->findChild<QLabel *>("webInstallStatus");
+        QVERIFY(option && status && !option->isChecked());
+        if (!qEnvironmentVariableIsSet("CHANDA_CHECK_CHROMIUM"))
+            return;
+
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        connect(&server, &QTcpServer::newConnection, this, [&] {
+            auto *connection = server.nextPendingConnection();
+            connect(connection, &QTcpSocket::readyRead, connection, [connection] {
+                if (!connection->canReadLine())
+                    return;
+                const bool second = connection->readLine().startsWith("GET /two ");
+                const QByteArray title = second ? "Second page" : "First page";
+                const QByteArray page = "<!doctype html><title>Loading</title><script>document.title='" + title +
+                    "';</script><main>WebEngine check</main>";
+                connection->write("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: " +
+                                  QByteArray::number(page.size()) + "\r\n\r\n" + page);
+                connection->disconnectFromHost();
+            });
+        });
+        option->click();
+        QTRY_VERIFY_WITH_TIMEOUT(status->text() == "Браузер установлен." || status->text().startsWith("Не удалось") ||
+                                 status->text().startsWith("Скачивание браузера прервалось"), 240000);
+        QVERIFY2(status->text() == "Браузер установлен.", qPrintable(status->text()));
+        auto *tabs = window.findChild<QTabWidget *>("mainTabs");
+        QVERIFY(tabs && !window.findChild<QWidget *>("webContent"));
+        settings->close();
+        QTRY_VERIFY(quickWeb->isVisible());
+        quickWeb->click();
+        auto *tab = tabs->currentWidget();
+        QVERIFY2(tab->objectName() == "webPage", qPrintable(window.statusBar()->currentMessage()));
+        auto *content = tab->findChild<QWidget *>("webContent");
+        auto *address = tab->findChild<QLineEdit *>("webAddress");
+        QVERIFY(content && address);
+        const auto navigate = [address, &server](const QString &path) {
+            address->setText(QString("http://127.0.0.1:%1/%2").arg(server.serverPort()).arg(path));
+            QTest::keyClick(address, Qt::Key_Return);
+        };
+        navigate("one");
+        QTRY_COMPARE_WITH_TIMEOUT(content->property("title").toString(), "First page", 15000);
+        navigate("two");
+        QTRY_COMPARE_WITH_TIMEOUT(content->property("title").toString(), "Second page", 15000);
+        for (auto *button : tab->findChildren<QToolButton *>())
+            if (button->accessibleName() == "Назад")
+                button->click();
+        QTRY_COMPARE_WITH_TIMEOUT(content->property("title").toString(), "First page", 15000);
+        settingsButton->click();
+        option = window.findChild<QCheckBox *>("enableWebBrowser");
+        QVERIFY(option && option->isChecked());
+        option->click();
+        QVERIFY(quickWeb->isHidden());
+        QVERIFY(tabs->indexOf(tab) < 0);
+        option->click();
+        QCOMPARE(window.findChild<QLabel *>("webInstallStatus")->text(), "Браузер установлен.");
+    }
+#endif
+
     void installedCodex() {
         if (!qEnvironmentVariableIsSet("LISTVA_CHECK_INSTALLED_CODEX"))
             QSKIP("Optional check against the installed Codex account");
@@ -1214,6 +1291,9 @@ frames = [
 int main(int argc, char **argv) {
     if (argc == 2 && QByteArray(argv[1]) == "app-server")
         return mockServer();
+#ifdef CHANDA_WEB_BROWSER
+    QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
+#endif
     QApplication app(argc, argv);
     Checks checks;
     return QTest::qExec(&checks, argc, argv);

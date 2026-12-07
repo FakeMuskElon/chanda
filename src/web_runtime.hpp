@@ -1,0 +1,27 @@
+#pragma once
+
+#include <QObject>
+#include <memory>
+
+class QWidget;
+
+class WebRuntime final : public QObject {
+    Q_OBJECT
+public:
+    explicit WebRuntime(QObject *parent);
+    ~WebRuntime() override;
+
+    enum class State { Missing, Installing, Ready, Failed };
+    State state() const;
+    QString message() const;
+    void start();
+    void cancel();
+    QWidget *createPage(QWidget *parent);
+
+signals:
+    void changed();
+
+private:
+    struct Installation;
+    const std::unique_ptr<Installation> installation;
+};

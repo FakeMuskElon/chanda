@@ -6,13 +6,18 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if (-not $PSBoundParameters.ContainsKey('QtRoot') -and (Test-Path -LiteralPath (Join-Path $QtRoot 'msvc\lib\cmake\Qt6WebEngineWidgets'))) {
+    $QtRoot = Join-Path $QtRoot 'msvc'
+}
 $qt = (Resolve-Path -LiteralPath $QtRoot).Path
 $compiler = Join-Path $qt 'Tools\mingw1310_64\bin'
-$build = Join-Path $PSScriptRoot 'build\native'
+$webEngine = Test-Path -LiteralPath (Join-Path $qt 'lib\cmake\Qt6WebEngineWidgets\Qt6WebEngineWidgetsConfig.cmake')
+$build = Join-Path $PSScriptRoot $(if ($webEngine) { 'build\msvc' } else { 'build\native' })
 $desktop = [Environment]::GetFolderPath('DesktopDirectory')
 if (-not $desktop) { throw 'Windows desktop directory was not found.' }
 $oldPath = $env:PATH
 $oldPlugins = $env:QT_PLUGIN_PATH
+$compilerEnvironment = @{}
 
 function New-PortableArchive {
     param([string] $InstallDirectory)
@@ -82,9 +87,28 @@ function New-PortableArchive {
 try {
     $env:PATH = (Join-Path $qt 'bin') + ';' + $env:PATH
     $flags = @()
-    if (Test-Path -LiteralPath (Join-Path $compiler 'g++.exe')) {
+    if ($webEngine) {
+        $compilerEnvironment['VSLANG'] = $env:VSLANG
+        $env:VSLANG = '1033'
+        if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue) -or $env:VSCMD_ARG_TGT_ARCH -ne 'x64') {
+            $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+            $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            if (-not $vs) { throw 'MSVC x64 Build Tools were not found.' }
+            $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+            $lines = & $env:ComSpec /d /c "call `"$vcvars`" >nul && set"
+            if ($LASTEXITCODE) { throw 'Unable to initialize the MSVC x64 compiler.' }
+            foreach ($line in $lines) {
+                if ($line -match '^(PATH|INCLUDE|LIB|LIBPATH|VCToolsInstallDir|VCINSTALLDIR|WindowsSdkDir|WindowsSDKVersion|UniversalCRTSdkDir|UCRTVersion|VSCMD_ARG_TGT_ARCH|VCToolsRedistDir)=(.*)$') {
+                    $name = $Matches[1]
+                    $compilerEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+                    [Environment]::SetEnvironmentVariable($name, $Matches[2], 'Process')
+                }
+            }
+        }
+        $flags += '-DCHANDA_WEB_BROWSER=ON', '-DCMAKE_C_COMPILER=cl.exe', '-DCMAKE_CXX_COMPILER=cl.exe'
+    } elseif (Test-Path -LiteralPath (Join-Path $compiler 'g++.exe')) {
         $env:PATH = $compiler + ';' + $env:PATH
-        $flags += "-DCMAKE_C_COMPILER=$compiler/gcc.exe", "-DCMAKE_CXX_COMPILER=$compiler/g++.exe"
+        $flags += '-DCHANDA_WEB_BROWSER=OFF', "-DCMAKE_C_COMPILER=$compiler/gcc.exe", "-DCMAKE_CXX_COMPILER=$compiler/g++.exe"
     }
     $tests = if ($Test) { 'ON' } else { 'OFF' }
     cmake -S $PSScriptRoot -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$qt" "-DLISTVA_TESTS=$tests" @flags
@@ -98,7 +122,7 @@ try {
     }
     if ($PSBoundParameters.ContainsKey('OutputDirectory')) {
         $dist = [IO.Path]::GetFullPath($OutputDirectory)
-        $stage = Join-Path (Split-Path -Parent $build) 'windows-package'
+        $stage = Join-Path $build 'windows-package'
     } else {
         # Install beside earlier builds so Windows can keep their executables open.
         $release = [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmssfff')
@@ -134,6 +158,9 @@ try {
     }
     Write-Output $app
 } finally {
+    foreach ($name in $compilerEnvironment.Keys) {
+        [Environment]::SetEnvironmentVariable($name, $compilerEnvironment[$name], 'Process')
+    }
     $env:PATH = $oldPath
     $env:QT_PLUGIN_PATH = $oldPlugins
 }

@@ -7,6 +7,9 @@
 #include "files.hpp"
 #include "performance_widget.hpp"
 #include "portable.hpp"
+#ifdef CHANDA_WEB_BROWSER
+#include "web_runtime.hpp"
+#endif
 
 #include <QApplication>
 #include <QCheckBox>
@@ -163,6 +166,17 @@ Window::Window(const QString &initial)
     codexHistoryButton->setToolTip("Открыть историю чатов Codex");
     stack->addWidget(codexHistoryButton, 0, Qt::AlignLeft);
     connect(codexHistoryButton, &QToolButton::clicked, this, &Window::showCodexHistory);
+#ifdef CHANDA_WEB_BROWSER
+    webRuntime = new WebRuntime(this);
+    webButton = new QToolButton(side);
+    webButton->setObjectName("quickWeb");
+    webButton->setText("Веб");
+    webButton->setToolTip("Открыть браузер");
+    stack->addWidget(webButton, 0, Qt::AlignLeft);
+    const bool webEnabled = settings.value("web/enabled", false).toBool();
+    webButton->setVisible(webEnabled);
+    connect(webButton, &QToolButton::clicked, this, &Window::openWeb);
+#endif
     stack->addSpacing(8);
     stack->addWidget(heading("Избранное", side));
     auto *pinButton = new QToolButton(side);
@@ -309,6 +323,42 @@ void Window::openSettings() {
         settings.sync();
     });
 
+#ifdef CHANDA_WEB_BROWSER
+    auto *browserOptions = new QGroupBox("Браузер", dialog);
+    auto *browserLayout = new QVBoxLayout(browserOptions);
+    auto *web = new QCheckBox("Встроенный браузер", browserOptions);
+    web->setObjectName("enableWebBrowser");
+    web->setChecked(settings.value("web/enabled", false).toBool());
+    browserLayout->addWidget(web);
+    auto *browserStatus = new QLabel(browserOptions);
+    browserStatus->setObjectName("webInstallStatus");
+    browserStatus->setWordWrap(true);
+    browserStatus->setTextFormat(Qt::PlainText);
+    browserLayout->addWidget(browserStatus);
+    auto *retry = new QPushButton("Повторить", browserOptions);
+    browserLayout->addWidget(retry, 0, Qt::AlignLeft);
+    const auto refreshBrowserStatus = [this, web, browserStatus, retry] {
+        const auto text = webRuntime->message();
+#ifdef Q_OS_WIN
+        browserStatus->setText(web->isChecked() && !text.isEmpty() ? text : QString("При первом включении скачивается Chromium (132 МБ)."));
+#else
+        browserStatus->setText(web->isChecked() ? text : QString{});
+#endif
+        browserStatus->setVisible(!browserStatus->text().isEmpty());
+        retry->setVisible(web->isChecked() && webRuntime->state() == WebRuntime::State::Failed);
+    };
+    connect(webRuntime, &WebRuntime::changed, dialog, refreshBrowserStatus);
+    connect(web, &QCheckBox::toggled, dialog, [this, refreshBrowserStatus](bool enabled) {
+        setWebEnabled(enabled);
+        refreshBrowserStatus();
+    });
+    connect(retry, &QPushButton::clicked, webRuntime, &WebRuntime::start);
+    box->addWidget(browserOptions);
+    if (web->isChecked() && webRuntime->state() == WebRuntime::State::Missing)
+        webRuntime->start();
+    refreshBrowserStatus();
+#endif
+
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
     buttons->button(QDialogButtonBox::Close)->setText("Закрыть");
     box->addWidget(buttons);
@@ -321,6 +371,38 @@ void Window::openSettings() {
     });
     dialog->open();
 }
+
+#ifdef CHANDA_WEB_BROWSER
+void Window::setWebEnabled(bool enabled) {
+    settings.setValue("web/enabled", enabled);
+    settings.sync();
+    webButton->setVisible(enabled);
+    if (enabled) {
+        webRuntime->start();
+    } else {
+        webRuntime->cancel();
+        if (webTab) {
+            closeTab(tabs->indexOf(webTab));
+            webTab = nullptr;
+        }
+    }
+}
+
+void Window::openWeb() {
+    if (webTab) {
+        tabs->setCurrentWidget(webTab);
+        return;
+    }
+    webRuntime->start();
+    if (auto *page = webRuntime->createPage(tabs)) {
+        webTab = page;
+        tabs->setCurrentIndex(tabs->addTab(page, "Веб"));
+        page->setFocus();
+    } else {
+        status(webRuntime->message());
+    }
+}
+#endif
 
 void Window::applyTheme() {
     Appearance::apply(Appearance::theme(themeId));
@@ -570,6 +652,10 @@ void Window::closeTab(int index) {
         if (next && tabs->indexOf(next) >= 0)
             tabs->setCurrentWidget(next);
     }
+#ifdef CHANDA_WEB_BROWSER
+    if (page == webTab)
+        webTab = nullptr;
+#endif
     tabs->removeTab(tabs->indexOf(page));
     page->deleteLater();
     if (!tabs->count())
@@ -579,10 +665,19 @@ void Window::closeTab(int index) {
 void Window::save() {
     settings.setValue("geometry", saveGeometry());
     settings.setValue("splitter", navigationToggle->isChecked() ? layout->saveState() : visibleSplitterState);
-    settings.setValue("activeTab", tabs->currentIndex());
-    QJsonArray state;
+    QList<QWidget *> savedTabs;
+    int active = 0;
     for (int i = 0; i < tabs->count(); ++i) {
         auto *widget = tabs->widget(i);
+        if (qobject_cast<Browser *>(widget) || qobject_cast<Codex *>(widget) || qobject_cast<TextEditor *>(widget)) {
+            if (i <= tabs->currentIndex())
+                active = int(savedTabs.size());
+            savedTabs.append(widget);
+        }
+    }
+    settings.setValue("activeTab", active);
+    QJsonArray state;
+    for (auto *widget : savedTabs) {
         if (auto *browser = qobject_cast<Browser *>(widget))
             state.append(browser->state());
         else if (auto *chat = qobject_cast<Codex *>(widget))
@@ -590,7 +685,7 @@ void Window::save() {
         else if (auto *editor = qobject_cast<TextEditor *>(widget)) {
             QJsonObject page{{"kind", "editor"}, {"path", editor->path()}};
             const auto origin = editorOrigins.value(editor);
-            if (const int index = tabs->indexOf(origin.data()); index >= 0)
+            if (const int index = int(savedTabs.indexOf(origin.data())); index >= 0)
                 page["origin"] = index;
             state.append(page);
         }
