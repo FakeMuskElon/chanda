@@ -474,7 +474,7 @@ void Browser::go(const QString &path) {
     const QFileInfo target(base.absoluteFilePath(typed));
     const bool zip = target.isFile() && target.suffix().compare("zip", Qt::CaseInsensitive) == 0;
     if (!zip && Files::opensAsText(target.absoluteFilePath())) {
-        window->openTextFile(target.absoluteFilePath());
+        window->openTextFile(target.absoluteFilePath(), this);
         return;
     }
     if (!target.isDir() && !zip) {
@@ -777,7 +777,7 @@ void Browser::openEntry() {
     } else if (QFileInfo(entry.path).suffix().compare("zip", Qt::CaseInsensitive) == 0) {
         navigate({entry.path, {}, true});
     } else if (Files::opensAsText(entry.path)) {
-        window->openTextFile(entry.path);
+        window->openTextFile(entry.path, this);
     } else {
         openExternal(entry);
     }
@@ -877,7 +877,7 @@ void Browser::contextMenu(const QPoint &point) {
         } else {
             menu.addAction("Открыть", this, &Browser::openEntry);
             if (editable)
-                menu.addAction("Редактировать как текст", this, [this, entry] { window->openTextFile(entry.path); });
+                menu.addAction("Редактировать как текст", this, [this, entry] { window->openTextFile(entry.path, this); });
         }
         if (location.archive && !entry.directory)
             menu.addAction("Извлечь…", this, &Browser::extract);

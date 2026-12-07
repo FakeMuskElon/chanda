@@ -33,6 +33,7 @@
 #include <QScopeGuard>
 #include <QSettings>
 #include <QSplitter>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QTableView>
 #include <QTemporaryDir>
@@ -381,6 +382,85 @@ private slots:
         QVERIFY(restoredEdit);
         QCOMPARE(restoredEdit->toPlainText(), "Заголовок\nРаз два\nТретья строка\nЕщё");
     }
+    void returnFromEditorToNavigation() {
+        QTemporaryDir folder(tmp.filePath("return-tab-XXXXXX"));
+        QVERIFY(folder.isValid());
+        const auto file = folder.filePath("opened.txt");
+        QVERIFY(put(file, "sample"));
+        QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++");
+        const auto savedTabs = prefs.value("tabs");
+        const auto savedActive = prefs.value("activeTab");
+        const auto reset = qScopeGuard([&] {
+            prefs.setValue("tabs", savedTabs);
+            prefs.setValue("activeTab", savedActive);
+        });
+        prefs.remove("tabs");
+        Window window(folder.path());
+        window.show();
+        auto *tabs = window.findChild<QTabWidget *>("mainTabs");
+        auto *source = qobject_cast<Browser *>(tabs->currentWidget());
+        auto *plus = qobject_cast<QToolButton *>(tabs->cornerWidget(Qt::TopRightCorner));
+        QVERIFY(source && plus);
+        plus->click();
+        auto *other = qobject_cast<Browser *>(tabs->currentWidget());
+        QVERIFY(other && other != source);
+        QCOMPARE(other->folder(), source->folder());
+
+        tabs->setCurrentWidget(source);
+        auto *list = source->findChild<QTableView *>("fileList");
+        QVERIFY(list);
+        QTRY_COMPARE(list->model()->rowCount(), 1);
+        list->selectRow(0);
+        list->setFocus();
+        QTest::keyClick(list, Qt::Key_Return);
+        auto *editor = qobject_cast<TextEditor *>(tabs->currentWidget());
+        QVERIFY(editor);
+        auto *text = editor->findChild<QPlainTextEdit *>("editorText");
+        QVERIFY(text);
+        QTest::keyClick(text, Qt::Key_W, Qt::ControlModifier);
+        QCOMPARE(tabs->currentWidget(), source);
+        QCOMPARE(list->selectionModel()->selectedRows().size(), 1);
+
+        window.openTextFile(file);
+        editor = qobject_cast<TextEditor *>(tabs->currentWidget());
+        QVERIFY(editor);
+        tabs->tabBar()->moveTab(tabs->indexOf(other), 0);
+        tabs->setCurrentWidget(other);
+        window.openTextFile(file);
+        QCOMPARE(tabs->count(), 3);
+        QCOMPARE(tabs->currentWidget(), editor);
+        tabs->tabCloseRequested(tabs->indexOf(editor));
+        QCOMPARE(tabs->currentWidget(), other);
+
+        tabs->setCurrentWidget(source);
+        window.openTextFile(file);
+        editor = qobject_cast<TextEditor *>(tabs->currentWidget());
+        QVERIFY(editor);
+        tabs->setCurrentWidget(other);
+        tabs->tabCloseRequested(tabs->indexOf(editor));
+        QCOMPARE(tabs->currentWidget(), other);
+
+        tabs->setCurrentWidget(source);
+        window.openTextFile(file);
+        QVERIFY(qobject_cast<TextEditor *>(tabs->currentWidget()));
+        tabs->tabBar()->moveTab(tabs->indexOf(source), tabs->count() - 1);
+        QVERIFY(window.close());
+        Window restored({});
+        auto *restoredTabs = restored.findChild<QTabWidget *>("mainTabs");
+        QCOMPARE(restoredTabs->count(), 3);
+        auto *restoredSource = qobject_cast<Browser *>(restoredTabs->widget(2));
+        auto *restoredOther = qobject_cast<Browser *>(restoredTabs->widget(0));
+        QVERIFY(restoredSource && restoredOther);
+        QVERIFY(qobject_cast<TextEditor *>(restoredTabs->currentWidget()));
+        restoredTabs->tabBar()->moveTab(restoredTabs->indexOf(restoredSource), 0);
+        restoredTabs->tabCloseRequested(restoredTabs->currentIndex());
+        QCOMPARE(restoredTabs->currentWidget(), restoredSource);
+        restored.openTextFile(file);
+        restoredTabs->tabCloseRequested(restoredTabs->indexOf(restoredSource));
+        restoredTabs->tabCloseRequested(restoredTabs->currentIndex());
+        QCOMPARE(restoredTabs->currentWidget(), restoredOther);
+    }
+
     void editorSyntaxAndFolds() {
         const auto colorAt = [](QPlainTextEdit *edit, int row, int column) {
             const auto block = edit->document()->findBlockByNumber(row);

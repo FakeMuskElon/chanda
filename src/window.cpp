@@ -385,7 +385,7 @@ void Window::updateFavorites() {
     }
 }
 
-void Window::addBrowser(const QString &path, const QJsonObject &state) {
+Browser *Window::addBrowser(const QString &path, const QJsonObject &state) {
     auto *browser = new Browser(this, path, state);
     connect(browser, &Browser::titleChanged, this,
         [this, browser](const QString &title) {
@@ -394,6 +394,7 @@ void Window::addBrowser(const QString &path, const QJsonObject &state) {
                 assistant->noticeAction();
         });
     tabs->setCurrentIndex(tabs->addTab(browser, browser->title()));
+    return browser;
 }
 
 void Window::addCodex(const QString &path, const QJsonObject &state) {
@@ -483,21 +484,23 @@ void Window::syncChatName(const QString &id, const QString &name) {
             chat->applyConversationName(id, name);
 }
 
-void Window::openTextFile(const QString &path) {
-    addEditor(path, false);
+void Window::openTextFile(const QString &path, Browser *origin) {
+    addEditor(path, false, origin ? origin : qobject_cast<Browser *>(tabs->currentWidget()));
 }
 
-void Window::addEditor(const QString &path, bool restoring) {
+TextEditor *Window::addEditor(const QString &path, bool restoring, Browser *origin) {
     const auto canonical = QFileInfo(path).canonicalFilePath();
     const auto filePath = canonical.isEmpty() ? QFileInfo(path).absoluteFilePath() : canonical;
     for (int i = 0; i < tabs->count(); ++i) {
         auto *editor = qobject_cast<TextEditor *>(tabs->widget(i));
         if (editor && editor->path() == filePath) {
             if (!restoring) {
+                if (origin)
+                    editorOrigins.insert(editor, origin);
                 tabs->setCurrentIndex(i);
                 editor->focusText();
             }
-            return;
+            return editor;
         }
     }
 
@@ -507,7 +510,7 @@ void Window::addEditor(const QString &path, bool restoring) {
         delete editor;
         if (!restoring)
             status(QString("Не удалось открыть «%1». %2").arg(QFileInfo(path).fileName(), error));
-        return;
+        return nullptr;
     }
     connect(editor, &TextEditor::titleChanged, this, [this, editor](const QString &title) {
         tabs->setTabText(tabs->indexOf(editor), tabLabel(title));
@@ -517,22 +520,33 @@ void Window::addEditor(const QString &path, bool restoring) {
     });
     const int index = tabs->addTab(editor, tabLabel(editor->title()));
     tabs->setTabToolTip(index, QDir::toNativeSeparators(filePath));
+    if (origin)
+        editorOrigins.insert(editor, origin);
     if (!restoring) {
         tabs->setCurrentIndex(index);
         editor->focusText();
     }
+    return editor;
 }
 
 void Window::closeTab(int index) {
     auto *page = tabs->widget(index);
     if (!page)
         return;
-    if (auto *editor = qobject_cast<TextEditor *>(page); editor && editor->modified()) {
+    auto *active = tabs->currentWidget();
+    auto *editor = qobject_cast<TextEditor *>(page);
+    if (editor && editor->modified()) {
         tabs->setCurrentWidget(editor);
         if (!editor->confirmClose())
             return;
     }
-    tabs->removeTab(index);
+    if (editor) {
+        const auto origin = editorOrigins.take(editor);
+        auto *next = active == page ? origin.data() : active;
+        if (next && tabs->indexOf(next) >= 0)
+            tabs->setCurrentWidget(next);
+    }
+    tabs->removeTab(tabs->indexOf(page));
     page->deleteLater();
     if (!tabs->count())
         addBrowser(QDir::homePath());
@@ -549,8 +563,13 @@ void Window::save() {
             state.append(browser->state());
         else if (auto *chat = qobject_cast<Codex *>(widget))
             state.append(chat->state());
-        else if (auto *editor = qobject_cast<TextEditor *>(widget))
-            state.append(QJsonObject{{"kind", "editor"}, {"path", editor->path()}});
+        else if (auto *editor = qobject_cast<TextEditor *>(widget)) {
+            QJsonObject page{{"kind", "editor"}, {"path", editor->path()}};
+            const auto origin = editorOrigins.value(editor);
+            if (const int index = tabs->indexOf(origin.data()); index >= 0)
+                page["origin"] = index;
+            state.append(page);
+        }
     }
     settings.setValue("tabs", QJsonDocument(state).toJson(QJsonDocument::Compact));
     settings.sync();
@@ -561,21 +580,28 @@ void Window::restore(const QString &initial) {
     layout->restoreState(settings.value("splitter").toByteArray());
     const QSignalBlocker pause(tabs);
     const auto state = QJsonDocument::fromJson(settings.value("tabs").toByteArray()).array();
+    QList<Browser *> browsers(state.size(), nullptr);
+    QList<QPair<TextEditor *, int>> origins;
     const auto savedActive = settings.value("activeTab").toInt();
     int current = 0;
     for (qsizetype i = 0; i < state.size(); ++i) {
         const auto page = state.at(i).toObject();
         const auto kind = page["kind"].toString();
         if (kind == "files")
-            addBrowser({}, page);
+            browsers[i] = addBrowser({}, page);
         else if (kind == "codex" && !page["folder"].toString().isEmpty() &&
                  (QFileInfo(page["folder"].toString()).isDir() || !page["thread"].toString().isEmpty()))
             addCodex(page["folder"].toString(), page);
-        else if (kind == "editor" && QFileInfo(page["path"].toString()).isFile())
-            addEditor(page["path"].toString(), true);
+        else if (kind == "editor" && QFileInfo(page["path"].toString()).isFile()) {
+            if (auto *editor = addEditor(page["path"].toString(), true))
+                origins.append({editor, page["origin"].toInt(-1)});
+        }
         if (i <= savedActive && tabs->count())
             current = tabs->count() - 1;
     }
+    for (const auto &[editor, origin] : origins)
+        if (auto *browser = browsers.value(origin))
+            editorOrigins.insert(editor, browser);
     if (tabs->count())
         tabs->setCurrentIndex(current);
     if (!initial.isEmpty()) {

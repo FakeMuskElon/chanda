@@ -1,7 +1,9 @@
 #pragma once
 
-#include <QMainWindow>
+#include <QHash>
 #include <QJsonObject>
+#include <QMainWindow>
+#include <QPointer>
 #include <QSettings>
 #include <QStringList>
 
@@ -13,6 +15,7 @@ class QToolButton;
 class Browser;
 class Codex;
 class AssistantDialog;
+class TextEditor;
 
 class Window final : public QMainWindow {
     Q_OBJECT
@@ -23,15 +26,15 @@ public:
     void status(const QString &message);
     void pin(const QString &path);
     void openCodex(const QString &path, const QString &thread = {});
-    void openTextFile(const QString &path);
+    void openTextFile(const QString &path, Browser *origin = nullptr);
 
 protected:
     void closeEvent(QCloseEvent *event) override;
 
 private:
-    void addBrowser(const QString &path, const QJsonObject &state = {});
+    Browser *addBrowser(const QString &path, const QJsonObject &state = {});
     void addCodex(const QString &path, const QJsonObject &state = {});
-    void addEditor(const QString &path, bool restoring);
+    TextEditor *addEditor(const QString &path, bool restoring, Browser *origin = nullptr);
     void updateFavorites();
     void closeTab(int index);
     void openSettings();
@@ -51,6 +54,7 @@ private:
     Codex *historyClient = nullptr;
     AssistantDialog *assistant = nullptr;
     QListWidget *favorites = nullptr;
+    QHash<TextEditor *, QPointer<Browser>> editorOrigins;
     QStringList favoritePaths;
     QString themeId;
     QByteArray visibleSplitterState;
