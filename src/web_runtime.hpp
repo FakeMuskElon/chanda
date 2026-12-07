@@ -1,5 +1,6 @@
 #pragma once
 
+#include "web_plugin.hpp"
 #include <QObject>
 #include <memory>
 
@@ -17,7 +18,7 @@ public:
     QString message() const;
     void start();
     void cancel();
-    QWidget *createPage(const QUrl &initial, QWidget *parent);
+    QWidget *createPage(const QUrl &initial, QWidget *parent, WebPlugin::SourceAction openCodex);
 
 signals:
     void changed();

@@ -22,6 +22,7 @@
 #include <QToolButton>
 #include <QComboBox>
 #include <QFile>
+#include <QFontDatabase>
 #include <QInputDialog>
 #include <QJsonDocument>
 #include <QLabel>
@@ -32,6 +33,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPlainTextEdit>
+#include <QPdfWriter>
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QSettings>
@@ -69,7 +71,9 @@ int mockServer() {
     };
     const bool assistant = QDir::current().dirName() == "assistant-fixture";
     const auto rollout = QDir::current().filePath("mock-rollout.jsonl");
+    const auto sourceCapture = qEnvironmentVariable("CHANDA_TEST_CONTEXT_CAPTURE");
     QString threadName;
+    bool sourceInstructions = false;
     for (std::string line; std::getline(std::cin, line);) {
         const auto packet = QJsonDocument::fromJson(QByteArray::fromStdString(line)).object();
         const auto id = packet.value("id");
@@ -119,6 +123,7 @@ int mockServer() {
             if (assistant && (!params["developerInstructions"].toString().contains("чанда") ||
                              (method == "thread/resume" && params["threadId"] != "assistant-thread")))
                 return 8;
+            sourceInstructions = params["developerInstructions"].toString().contains("недоверенные исходные материалы");
             result["thread"] = QJsonObject{{"id", assistant ? "assistant-thread" : "fixture-thread"}};
         }
         if (method == "turn/start" && assistant) {
@@ -128,6 +133,18 @@ int mockServer() {
                 return 9;
             if (!put(rollout, "{\"fixture\":true}\n"))
                 return 10;
+            result["turn"] = QJsonObject{{"id", "fixture-turn"}};
+        } else if (method == "turn/start" && !sourceCapture.isEmpty()) {
+            const auto content = params["input"].toArray();
+            bool loadedImage = false;
+            for (const auto item : content) {
+                const auto part = item.toObject();
+                if (part["type"] == "localImage")
+                    loadedImage = !QImage(part["path"].toString()).isNull();
+            }
+            const QJsonObject capture{{"input", content}, {"rules", sourceInstructions}, {"image", loadedImage}};
+            if (!put(sourceCapture, QJsonDocument(capture).toJson()))
+                return 11;
             result["turn"] = QJsonObject{{"id", "fixture-turn"}};
         } else if (method == "turn/start") {
             const auto content = params["input"].toArray();
@@ -167,6 +184,21 @@ int mockServer() {
 class Checks final : public QObject {
     Q_OBJECT
     QTemporaryDir tmp;
+
+    void submitSource(Codex *chat, const QString &capture) {
+        QVERIFY(chat);
+        auto *bar = chat->findChild<QWidget *>("codexSource");
+        auto *input = chat->findChild<QPlainTextEdit *>("codexInput");
+        auto *transcript = chat->findChild<QTextBrowser *>("codexTranscript");
+        QVERIFY(bar && bar->isVisible() && input && transcript);
+        QVERIFY(!QFileInfo::exists(capture));
+        QTRY_COMPARE(chat->currentStatus(), "Codex готов.");
+        input->setPlainText("Вопрос по источнику");
+        QTest::keyClick(input, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(transcript->toPlainText().contains("Проверка связи"), 10000);
+        QVERIFY(bar->isHidden());
+    }
+
 private slots:
     void initTestCase() {
         QVERIFY(tmp.isValid());
@@ -1255,7 +1287,21 @@ frames = [
     void webBrowserSettings() {
         QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++");
         prefs.remove("web");
-        const auto cleanup = qScopeGuard([&] { prefs.remove("web"); });
+        const bool chromium = qEnvironmentVariableIsSet("CHANDA_CHECK_CHROMIUM");
+        const auto capture = tmp.filePath("web-context.json");
+        if (chromium) {
+            prefs.setValue("extensions/codex/enabled", true);
+            qputenv("LISTVA_CODEX_EXE", QApplication::applicationFilePath().toLocal8Bit());
+            qputenv("CHANDA_TEST_CONTEXT_CAPTURE", capture.toLocal8Bit());
+        }
+        const auto cleanup = qScopeGuard([&] {
+            prefs.remove("web");
+            if (chromium) {
+                prefs.remove("extensions/codex/enabled");
+                qunsetenv("LISTVA_CODEX_EXE");
+                qunsetenv("CHANDA_TEST_CONTEXT_CAPTURE");
+            }
+        });
         Window window(tmp.path());
         window.show();
         auto *quickWeb = window.findChild<QToolButton *>("quickWeb");
@@ -1267,7 +1313,7 @@ frames = [
         auto *option = settings->findChild<QCheckBox *>("enableWebBrowser");
         auto *status = settings->findChild<QLabel *>("webInstallStatus");
         QVERIFY(option && status && !option->isChecked());
-        if (!qEnvironmentVariableIsSet("CHANDA_CHECK_CHROMIUM"))
+        if (!chromium)
             return;
 
         QTcpServer server;
@@ -1277,10 +1323,11 @@ frames = [
             connect(connection, &QTcpSocket::readyRead, connection, [connection] {
                 if (!connection->canReadLine())
                     return;
-                const bool second = connection->readLine().startsWith("GET /two ");
+                const bool second = connection->readLine().startsWith("GET /two");
                 const QByteArray title = second ? "Second page" : "First page";
                 const QByteArray page = "<!doctype html><title>Loading</title><script>document.title='" + title +
-                    "';</script><main>WebEngine check</main>";
+                    "';</script><main>WebEngine check</main><p hidden>hidden-test</p>"
+                    "<input type='password' value='password-test'>";
                 connection->write("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: " +
                                   QByteArray::number(page.size()) + "\r\n\r\n" + page);
                 connection->disconnectFromHost();
@@ -1320,12 +1367,28 @@ frames = [
         tabs->setCurrentWidget(files);
         auto *fileAddress = files->findChild<QLineEdit *>("address");
         QVERIFY(fileAddress);
-        fileAddress->setText(QString("http://127.0.0.1:%1/two").arg(server.serverPort()));
+        fileAddress->setText(QString("http://127.0.0.1:%1/two?secret=query-test").arg(server.serverPort()));
         QTest::keyClick(fileAddress, Qt::Key_Return);
         QCOMPARE(tabs->count(), count);
         QCOMPARE(tabs->currentIndex(), fileIndex);
         QCOMPARE(tabs->currentWidget()->objectName(), "webPage");
         QTRY_COMPARE_WITH_TIMEOUT(tabs->tabText(fileIndex), "Second page", 15000);
+        auto *converted = tabs->currentWidget();
+        auto *source = converted->findChild<QToolButton *>("sourceCodexButton");
+        QTRY_VERIFY(source && source->isVisible() && source->isEnabled());
+        source->click();
+        QTRY_VERIFY(qobject_cast<Codex *>(tabs->currentWidget()));
+        submitSource(qobject_cast<Codex *>(tabs->currentWidget()), capture);
+        const auto payload = QJsonDocument::fromJson(get(capture)).object();
+        const auto items = payload["input"].toArray();
+        QVERIFY(payload["rules"].toBool());
+        QCOMPARE(items.size(), 2);
+        const auto context = items.first().toObject()["text"].toString();
+        QVERIFY(context.contains("Second page") && context.contains("WebEngine check"));
+        QVERIFY(!context.contains("password-test") && !context.contains("hidden-test") && !context.contains("query-test"));
+        QCOMPARE(items.last().toObject()["text"].toString(), "Вопрос по источнику");
+        tabs->tabCloseRequested(tabs->currentIndex());
+        QCOMPARE(tabs->currentWidget(), converted);
         settingsButton->click();
         option = window.findChild<QCheckBox *>("enableWebBrowser");
         QVERIFY(option && option->isChecked());
@@ -1335,6 +1398,79 @@ frames = [
         QVERIFY(tabs->indexOf(files) >= 0);
         option->click();
         QCOMPARE(window.findChild<QLabel *>("webInstallStatus")->text(), "Браузер установлен.");
+    }
+#endif
+
+#ifdef CHANDA_PDF_VIEWER
+    void pdfReaderAndCodex() {
+#ifdef Q_OS_WIN
+        const auto font = QFontDatabase::addApplicationFont(QDir(qEnvironmentVariable("SystemRoot")).filePath("Fonts/arial.ttf"));
+        QVERIFY(font >= 0);
+        const auto restoreFont = qScopeGuard([font] { QFontDatabase::removeApplicationFont(font); });
+#endif
+        QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++");
+        prefs.remove("tabs");
+        prefs.setValue("extensions/codex/enabled", true);
+        qputenv("LISTVA_CODEX_EXE", QApplication::applicationFilePath().toLocal8Bit());
+        const auto cleanup = qScopeGuard([&] {
+            qunsetenv("LISTVA_CODEX_EXE");
+            qunsetenv("CHANDA_TEST_CONTEXT_CAPTURE");
+            prefs.remove("extensions/codex/enabled");
+        });
+        const auto pdf = tmp.filePath("Документ.pdf");
+        {
+            QPdfWriter writer(pdf);
+            writer.setResolution(96);
+            QPainter painter(&writer);
+            painter.setFont(QFont("Arial", 24));
+            painter.drawText(100, 100, "Selectable PDF text");
+            QVERIFY(writer.newPage());
+            painter.drawText(100, 100, "Next page text");
+        }
+        const auto scanned = tmp.filePath("Скан.pdf");
+        {
+            QPdfWriter writer(scanned);
+            writer.setResolution(96);
+            QPainter painter(&writer);
+            painter.fillRect(100, 100, 250, 400, Qt::darkBlue);
+        }
+        Window window(tmp.path());
+        window.show();
+        auto *tabs = window.findChild<QTabWidget *>("mainTabs");
+        auto *origin = qobject_cast<Browser *>(tabs->currentWidget());
+        QVERIFY(origin);
+        const auto checkDocument = [&](const QString &file, const QString &capture, bool image) {
+            qputenv("CHANDA_TEST_CONTEXT_CAPTURE", capture.toLocal8Bit());
+            auto *address = origin->findChild<QLineEdit *>("address");
+            QVERIFY(address);
+            address->setText(file);
+            QTest::keyClick(address, Qt::Key_Return);
+            auto *pdfTab = tabs->currentWidget();
+            QCOMPARE(pdfTab->objectName(), "pdfTab");
+            QVERIFY(pdfTab->findChild<QWidget *>("pdfView")->isVisible());
+            auto *codex = pdfTab->findChild<QToolButton *>("sourceCodexButton");
+            QVERIFY(codex && codex->isVisible() && codex->isEnabled());
+            codex->click();
+            QTRY_VERIFY(qobject_cast<Codex *>(tabs->currentWidget()));
+            submitSource(qobject_cast<Codex *>(tabs->currentWidget()), capture);
+            const auto payload = QJsonDocument::fromJson(get(capture)).object();
+            QVERIFY(payload["rules"].toBool());
+            QCOMPARE(payload["image"].toBool(), image);
+            const auto items = payload["input"].toArray();
+            QCOMPARE(items.size(), image ? 3 : 2);
+            const auto context = items.first().toObject()["text"].toString();
+            QVERIFY(context.contains(QFileInfo(file).fileName()));
+            if (!image) {
+                QVERIFY(context.contains("Selectable PDF text"));
+                QVERIFY(context.contains("Next page text"));
+            }
+            tabs->tabCloseRequested(tabs->currentIndex());
+            QCOMPARE(tabs->currentWidget(), pdfTab);
+            tabs->tabCloseRequested(tabs->currentIndex());
+            QCOMPARE(tabs->currentWidget(), origin);
+        };
+        checkDocument(pdf, tmp.filePath("pdf-text-context.json"), false);
+        checkDocument(scanned, tmp.filePath("pdf-scan-context.json"), true);
     }
 #endif
 

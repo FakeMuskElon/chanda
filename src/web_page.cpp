@@ -5,12 +5,14 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QObject>
+#include <QPointer>
 #include <QShortcut>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWebEngineNewWindowRequest>
 #include <QWebEnginePage>
 #include <QWebEnginePermission>
+#include <QWebEngineScript>
 #include <QWebEngineSettings>
 #include <QWebEngineView>
 
@@ -36,7 +38,7 @@ class ChromiumPlugin final : public QObject, public WebPlugin {
     Q_INTERFACES(WebPlugin)
 
 public:
-    QWidget *createPage(const QUrl &initial, QWidget *parent) override {
+    QWidget *createPage(const QUrl &initial, QWidget *parent, SourceAction openCodex) override {
         auto *widget = new QWidget(parent);
         widget->setObjectName("webPage");
         auto *layout = new QVBoxLayout(widget);
@@ -75,6 +77,13 @@ public:
         address->setPlaceholderText("Адрес сайта");
         address->setAccessibleName("Адрес сайта");
         controls->addWidget(address, 1);
+        auto *codex = new QToolButton(widget);
+        codex->setObjectName("sourceCodexButton");
+        codex->setText("Codex");
+        codex->setToolTip("Открыть чат с текущей страницей");
+        codex->setEnabled(false);
+        codex->hide();
+        controls->addWidget(codex);
         layout->addLayout(controls);
         auto *status = new QLabel(widget);
         status->setTextFormat(Qt::PlainText);
@@ -101,9 +110,41 @@ public:
             widget->setWindowTitle(title.simplified());
         });
         connect(view, &QWebEngineView::loadStarted, status, &QLabel::hide);
-        connect(view, &QWebEngineView::loadFinished, status, [status, view](bool ok) {
+        connect(view, &QWebEngineView::loadStarted, codex, [codex] { codex->setEnabled(false); });
+        connect(view, &QWebEngineView::loadFinished, status, [status, view, codex](bool ok) {
             status->setText("Не удалось загрузить страницу.");
             status->setVisible(!ok && isWebUrl(view->url()));
+            codex->setEnabled(ok && isWebUrl(view->url()));
+        });
+        connect(codex, &QToolButton::clicked, widget, [view, page, widget, codex, openCodex = std::move(openCodex)] {
+            const auto url = view->url();
+            if (!isWebUrl(url) || page->isLoading())
+                return;
+            static const auto script = QStringLiteral(R"js((() => {
+                const text = document.body?.innerText?.trim() ?? '';
+                const end = %1;
+                const limit = /[\uD800-\uDBFF]/.test(text.charAt(end - 1)) ? end - 1 : end;
+                return {title: document.title.slice(0, 400), text: text.slice(0, limit), truncated: text.length > end};
+            })())js").arg(CodexSource::textLimit);
+            codex->setEnabled(false);
+            page->runJavaScript(script, QWebEngineScript::ApplicationWorld,
+                [view = QPointer(view), widget = QPointer(widget), codex = QPointer(codex), url, openCodex](const QVariant &result) {
+                    if (!result.isValid() || !view || !widget || !codex || view->url() != url || view->page()->isLoading())
+                        return;
+                    codex->setEnabled(true);
+                    const auto captured = result.toMap();
+                    const auto location = url.toDisplayString(QUrl::RemoveUserInfo | QUrl::RemoveQuery | QUrl::RemoveFragment);
+                    const auto title = captured.value("title").toString().simplified();
+                    CodexSource source{title.isEmpty() ? url.host() : title, location, {}, captured.value("text").toString(), {}};
+                    if (captured.value("truncated").toBool())
+                        source.note = "В контекст вошло начало текста страницы.";
+                    if (source.text.isEmpty()) {
+                        source.image = view->grab().toImage().scaled(1600, 1600, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                        source.note = source.image.isNull() ? "На странице нет доступного текста." :
+                            "На странице нет доступного текста. Приложен снимок видимой области.";
+                    }
+                    openCodex(widget, std::move(source));
+                });
         });
         auto *focusAddress = new QShortcut(QKeySequence("Ctrl+L"), widget);
         focusAddress->setContext(Qt::WidgetWithChildrenShortcut);

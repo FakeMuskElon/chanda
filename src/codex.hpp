@@ -1,5 +1,6 @@
 #pragma once
 
+#include "codex_source.hpp"
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -9,6 +10,7 @@
 #include <QWidget>
 #include <functional>
 #include <memory>
+#include <optional>
 
 class QComboBox;
 class QDialog;
@@ -21,6 +23,7 @@ class QPlainTextEdit;
 class QPushButton;
 class QSplitter;
 class QTextBrowser;
+class QToolButton;
 class CodexHistory;
 
 class Codex final : public QWidget {
@@ -30,6 +33,7 @@ public:
     Codex(const QString &folder, const QJsonObject &state, QWidget *parent = nullptr, Mode mode = Mode::Chat);
     ~Codex() override;
     static QString executable();
+    void setSource(CodexSource source);
     QString folder() const { return directory; }
     QString threadId() const { return thread; }
     bool readingHistory() const { return reading; }
@@ -73,7 +77,9 @@ private:
     bool attachImages(const QMimeData &data);
     void addImage(QImage image);
     void updateAttachments();
-    void startTurn(const QJsonArray &content);
+    void startTurn(const QJsonArray &content, bool withSource);
+    void showSource();
+    void clearSource();
     void loadHistory(bool reset);
     void renameConversation(const QString &id, const QString &name, QWidget *parent,
                             std::function<void(const QString &)> renamed = {});
@@ -109,6 +115,11 @@ private:
     QTextBrowser *chat = nullptr;
     QWidget *attachmentTray = nullptr;
     QList<QByteArray> attachments;
+    std::optional<CodexSource> pendingSource;
+    QWidget *sourceBar = nullptr;
+    QLabel *sourceCaption = nullptr;
+    QToolButton *removeSource = nullptr;
+    bool sourceConversation = false;
     std::unique_ptr<QTemporaryDir> imageFiles;
     QPlainTextEdit *compose = nullptr, *activity = nullptr;
     QLabel *status = nullptr;

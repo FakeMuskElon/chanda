@@ -6,6 +6,9 @@
 #include "editor.hpp"
 #include "extension_package.hpp"
 #include "files.hpp"
+#ifdef CHANDA_PDF_VIEWER
+#include "pdf_tab.hpp"
+#endif
 #include "performance_widget.hpp"
 #include "portable.hpp"
 #ifdef CHANDA_MEDIA_PLAYER
@@ -214,6 +217,10 @@ Window::Window(const QString &initial)
     quickSection->addWidget(heading("Диски", side));
     quickSection->addWidget(drives);
     codexPackage = new ExtensionPackage(ExtensionPackage::Kind::Codex, this);
+    connect(codexPackage, &ExtensionPackage::changed, this, [this] {
+        if (!codexPackage->busy())
+            refreshSourceActions();
+    });
     mediaPackage = new ExtensionPackage(ExtensionPackage::Kind::Player, this);
     codexHistoryButton = new QToolButton(side);
     codexHistoryButton->setObjectName("quickCodex");
@@ -520,6 +527,27 @@ void Window::refreshExtensions() {
     show(codexHistoryButton, Extension::Codex);
     show(mediaButton, Extension::Player);
     show(performanceWidget, Extension::Performance);
+    refreshSourceActions();
+}
+
+void Window::refreshSourceActions() {
+    if (!tabs)
+        return;
+    const bool ready = extensionEnabled(Extension::Codex) && !Codex::executable().isEmpty();
+    for (int i = 0; i < tabs->count(); ++i)
+        if (auto *button = tabs->widget(i)->findChild<QToolButton *>("sourceCodexButton"))
+            button->setVisible(ready);
+}
+
+void Window::openSourceCodex(QWidget *origin, CodexSource source, const QString &directory) {
+    if (tabs->indexOf(origin) < 0 || !extensionEnabled(Extension::Codex) || Codex::executable().isEmpty())
+        return;
+    const QJsonObject state{{"name", source.title.left(180)}};
+    const auto cwd = QFileInfo(directory).isDir() ? directory : QDir::homePath();
+    auto *chat = addCodex(cwd, state, std::move(source));
+    sourceOrigins.insert(chat, origin);
+    if (auto *input = chat->findChild<QWidget *>("codexInput"))
+        input->setFocus();
 }
 
 void Window::setExtensionEnabled(Extension extension, bool enabled) {
@@ -609,7 +637,10 @@ void Window::openWebPage(const QUrl &url, Browser *origin) {
     webRuntime->start();
     if (origin && tabs->indexOf(origin) < 0)
         return;
-    auto *page = webRuntime->createPage(url, tabs);
+    auto *page = webRuntime->createPage(url, tabs, [this](QWidget *web, CodexSource source) {
+        const auto browser = webTabs.value(web);
+        openSourceCodex(web, std::move(source), browser ? browser->folder() : QDir::homePath());
+    });
     if (!page) {
         status(webRuntime->message());
         return;
@@ -632,6 +663,7 @@ void Window::openWebPage(const QUrl &url, Browser *origin) {
     connect(page, &QWidget::windowTitleChanged, this, title);
     tabs->insertTab(index, page, "Веб");
     title(page->windowTitle());
+    refreshSourceActions();
     if (current) {
         tabs->setCurrentWidget(page);
         page->setFocus();
@@ -693,6 +725,35 @@ bool Window::openMedia(const QString &path, Browser *origin) {
 #else
     Q_UNUSED(path);
     Q_UNUSED(origin);
+    return false;
+#endif
+}
+
+bool Window::openPdf(const QString &path, Browser *origin, int page) {
+#ifdef CHANDA_PDF_VIEWER
+    const QFileInfo file(path);
+    if (!file.isFile() || file.suffix().compare("pdf", Qt::CaseInsensitive) != 0)
+        return false;
+    for (int i = 0; i < tabs->count(); ++i) {
+        if (const auto *reader = qobject_cast<PdfTab *>(tabs->widget(i)); reader && QFileInfo(reader->path()) == file) {
+            tabs->setCurrentIndex(i);
+            return true;
+        }
+    }
+    auto *reader = new PdfTab(file.absoluteFilePath(), page, tabs);
+    pdfOrigins.insert(reader, origin);
+    connect(reader, &PdfTab::sourceReady, this, [this, reader](CodexSource source) {
+        openSourceCodex(reader, std::move(source), QFileInfo(reader->path()).absolutePath());
+    });
+    const auto index = tabs->addTab(reader, tabLabel(file.fileName()));
+    tabs->setTabToolTip(index, QDir::toNativeSeparators(file.absoluteFilePath()));
+    tabs->setCurrentIndex(index);
+    refreshSourceActions();
+    return true;
+#else
+    Q_UNUSED(path);
+    Q_UNUSED(origin);
+    Q_UNUSED(page);
     return false;
 #endif
 }
@@ -822,8 +883,10 @@ Browser *Window::addBrowser(const QString &path, const QJsonObject &state) {
     return browser;
 }
 
-void Window::addCodex(const QString &path, const QJsonObject &state) {
+Codex *Window::addCodex(const QString &path, const QJsonObject &state, CodexSource source) {
     auto *codex = new Codex(path, state, tabs);
+    if (!source.title.isEmpty())
+        codex->setSource(std::move(source));
     connect(codex, &Codex::titleChanged, this,
         [this, codex](const QString &title) { tabs->setTabText(tabs->indexOf(codex), tabLabel(title)); });
     connect(codex, &Codex::conversationRenamed, this, &Window::syncChatName);
@@ -837,6 +900,7 @@ void Window::addCodex(const QString &path, const QJsonObject &state) {
     const auto name = state["name"].toString();
     tabs->setCurrentIndex(tabs->addTab(codex, tabLabel("Кодекс · " +
         (name.isEmpty() ? (base.isEmpty() ? path : base) : name.left(56)))));
+    return codex;
 }
 
 void Window::openCodex(const QString &path, const QString &thread) {
@@ -971,12 +1035,13 @@ void Window::closeTab(int index) {
         if (!editor->confirmClose())
             return;
     }
-    if (editor || mediaOrigins.contains(page)) {
-        const auto origin = editor ? editorOrigins.take(editor) : mediaOrigins.take(page);
-        QWidget *next = active == page ? origin.data() : active;
+    if (editor || mediaOrigins.contains(page) || pdfOrigins.contains(page) || sourceOrigins.contains(page)) {
+        const auto browser = editor ? editorOrigins.take(editor) : pdfOrigins.contains(page) ? pdfOrigins.take(page) : mediaOrigins.take(page);
+        const auto source = sourceOrigins.take(page);
+        QWidget *next = active != page ? active : source ? source.data() : browser.data();
 #ifdef CHANDA_WEB_BROWSER
-        if (next && tabs->indexOf(next) < 0)
-            next = webTabs.key(origin, nullptr);
+        if (browser && next == browser.data() && tabs->indexOf(next) < 0)
+            next = webTabs.key(browser, nullptr);
 #endif
         if (next && tabs->indexOf(next) >= 0)
             tabs->setCurrentWidget(next);
@@ -1001,7 +1066,8 @@ void Window::save() {
         if (auto *origin = webTabs.value(widget).data())
             widget = origin;
 #endif
-        if (qobject_cast<Browser *>(widget) || qobject_cast<Codex *>(widget) || qobject_cast<TextEditor *>(widget)) {
+        if (qobject_cast<Browser *>(widget) || qobject_cast<Codex *>(widget) || qobject_cast<TextEditor *>(widget) ||
+                pdfOrigins.contains(widget)) {
             if (i <= tabs->currentIndex())
                 active = int(savedTabs.size());
             savedTabs.append(widget);
@@ -1021,6 +1087,14 @@ void Window::save() {
                 page["origin"] = index;
             state.append(page);
         }
+#ifdef CHANDA_PDF_VIEWER
+        else if (auto *reader = qobject_cast<PdfTab *>(widget)) {
+            QJsonObject page{{"kind", "pdf"}, {"path", reader->path()}, {"page", reader->currentPage()}};
+            if (const int index = int(savedTabs.indexOf(pdfOrigins.value(reader).data())); index >= 0)
+                page["origin"] = index;
+            state.append(page);
+        }
+#endif
     }
     settings.setValue("tabs", QJsonDocument(state).toJson(QJsonDocument::Compact));
     settings.sync();
@@ -1033,6 +1107,7 @@ void Window::restore(const QString &initial) {
     const auto state = QJsonDocument::fromJson(settings.value("tabs").toByteArray()).array();
     QList<Browser *> browsers(state.size(), nullptr);
     QList<QPair<TextEditor *, int>> origins;
+    QList<QPair<QWidget *, int>> pdfReturn;
     const auto savedActive = settings.value("activeTab").toInt();
     int current = 0;
     for (qsizetype i = 0; i < state.size(); ++i) {
@@ -1047,12 +1122,17 @@ void Window::restore(const QString &initial) {
             if (auto *editor = addEditor(page["path"].toString(), true))
                 origins.append({editor, page["origin"].toInt(-1)});
         }
+        else if (kind == "pdf" && openPdf(page["path"].toString(), nullptr, page["page"].toInt()))
+            pdfReturn.append({tabs->currentWidget(), page["origin"].toInt(-1)});
         if (i <= savedActive && tabs->count())
             current = tabs->count() - 1;
     }
     for (const auto &[editor, origin] : origins)
         if (auto *browser = browsers.value(origin))
             editorOrigins.insert(editor, browser);
+    for (const auto &[reader, origin] : pdfReturn)
+        if (auto *browser = browsers.value(origin))
+            pdfOrigins.insert(reader, browser);
     if (tabs->count())
         tabs->setCurrentIndex(current);
     if (!initial.isEmpty()) {
@@ -1070,6 +1150,12 @@ void Window::restore(const QString &initial) {
                 addBrowser(target.absoluteFilePath());
             else
                 tabs->setCurrentIndex(existing);
+        } else if (target.isFile() && target.suffix().compare("pdf", Qt::CaseInsensitive) == 0) {
+            auto *origin = qobject_cast<Browser *>(tabs->currentWidget());
+            if (!tabs->count())
+                origin = addBrowser(target.absolutePath());
+            if (!openPdf(target.absoluteFilePath(), origin))
+                status("PDF-читалка недоступна в этой сборке.");
         } else if (Files::opensAsText(target.absoluteFilePath())) {
             if (!tabs->count())
                 addBrowser(target.absolutePath());

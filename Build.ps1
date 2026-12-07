@@ -106,10 +106,11 @@ try {
             }
         }
         $media = if (Test-Path -LiteralPath (Join-Path $qt 'lib\cmake\Qt6MultimediaWidgets')) { 'ON' } else { 'OFF' }
-        $flags += '-DCHANDA_WEB_BROWSER=ON', "-DCHANDA_MEDIA_PLAYER=$media", '-DCMAKE_C_COMPILER=cl.exe', '-DCMAKE_CXX_COMPILER=cl.exe'
+        $pdf = if (Test-Path -LiteralPath (Join-Path $qt 'lib\cmake\Qt6PdfWidgets')) { 'ON' } else { 'OFF' }
+        $flags += '-DCHANDA_WEB_BROWSER=ON', "-DCHANDA_MEDIA_PLAYER=$media", "-DCHANDA_PDF_VIEWER=$pdf", '-DCMAKE_C_COMPILER=cl.exe', '-DCMAKE_CXX_COMPILER=cl.exe'
     } elseif (Test-Path -LiteralPath (Join-Path $compiler 'g++.exe')) {
         $env:PATH = $compiler + ';' + $env:PATH
-        $flags += '-DCHANDA_WEB_BROWSER=OFF', '-DCHANDA_MEDIA_PLAYER=OFF', "-DCMAKE_C_COMPILER=$compiler/gcc.exe", "-DCMAKE_CXX_COMPILER=$compiler/g++.exe"
+        $flags += '-DCHANDA_WEB_BROWSER=OFF', '-DCHANDA_MEDIA_PLAYER=OFF', '-DCHANDA_PDF_VIEWER=OFF', "-DCMAKE_C_COMPILER=$compiler/gcc.exe", "-DCMAKE_CXX_COMPILER=$compiler/g++.exe"
     }
     $tests = if ($Test) { 'ON' } else { 'OFF' }
     cmake -S $PSScriptRoot -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$qt" "-DLISTVA_TESTS=$tests" @flags

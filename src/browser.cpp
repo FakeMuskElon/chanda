@@ -476,6 +476,8 @@ void Browser::go(const QString &path) {
     }
     const QFileInfo target(base.absoluteFilePath(typed));
     const bool zip = target.isFile() && target.suffix().compare("zip", Qt::CaseInsensitive) == 0;
+    if (!zip && target.isFile() && window->openPdf(target.absoluteFilePath(), this))
+        return;
     if (!zip && target.isFile() && window->openMedia(target.absoluteFilePath(), this))
         return;
     if (!zip && Files::opensAsText(target.absoluteFilePath())) {
@@ -781,6 +783,8 @@ void Browser::openEntry() {
         sidePanel(1);
     } else if (QFileInfo(entry.path).suffix().compare("zip", Qt::CaseInsensitive) == 0) {
         navigate({entry.path, {}, true});
+    } else if (window->openPdf(entry.path, this)) {
+        return;
     } else if (window->openMedia(entry.path, this)) {
         return;
     } else if (Files::opensAsText(entry.path)) {

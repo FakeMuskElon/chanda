@@ -30,7 +30,7 @@ int main(int argc, char **argv) {
     args.setApplicationDescription("чанда — файловый менеджер");
     args.addHelpOption();
     args.addVersionOption();
-    args.addPositionalArgument("path", "Папка, ZIP-архив или текстовый файл при запуске.", "[path]");
+    args.addPositionalArgument("path", "Папка, ZIP-архив, PDF или текстовый файл при запуске.", "[path]");
     args.process(app);
 
     if (const auto data = Portable::dataDirectory(); !data.isEmpty()) {

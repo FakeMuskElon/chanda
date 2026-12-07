@@ -1,5 +1,6 @@
 #pragma once
 
+#include "codex_source.hpp"
 #include <QHash>
 #include <QJsonObject>
 #include <QMainWindow>
@@ -35,13 +36,14 @@ public:
     void openTextFile(const QString &path, Browser *origin = nullptr);
     bool openWebAddress(const QString &address, Browser *origin);
     bool openMedia(const QString &path, Browser *origin = nullptr);
+    bool openPdf(const QString &path, Browser *origin = nullptr, int page = 0);
 
 protected:
     void closeEvent(QCloseEvent *event) override;
 
 private:
     Browser *addBrowser(const QString &path, const QJsonObject &state = {});
-    void addCodex(const QString &path, const QJsonObject &state = {});
+    Codex *addCodex(const QString &path, const QJsonObject &state = {}, CodexSource source = {});
     TextEditor *addEditor(const QString &path, bool restoring, Browser *origin = nullptr);
     void updateFavorites();
     void closeTab(int index);
@@ -52,6 +54,8 @@ private:
     bool extensionShown(Extension extension) const;
     void setExtensionEnabled(Extension extension, bool enabled);
     void refreshExtensions();
+    void refreshSourceActions();
+    void openSourceCodex(QWidget *origin, CodexSource source, const QString &directory);
     bool ensureCodex();
     void chooseMedia();
 #ifdef CHANDA_WEB_BROWSER
@@ -78,6 +82,8 @@ private:
     ExtensionPackage *mediaPackage = nullptr;
     QToolButton *mediaButton = nullptr;
     QHash<QWidget *, QPointer<Browser>> mediaOrigins;
+    QHash<QWidget *, QPointer<Browser>> pdfOrigins;
+    QHash<QWidget *, QPointer<QWidget>> sourceOrigins;
     QString pendingMedia;
     QPointer<Browser> pendingMediaOrigin;
 #ifdef CHANDA_WEB_BROWSER
