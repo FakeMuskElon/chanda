@@ -1,6 +1,7 @@
 #include "assistant.hpp"
 #include "assistant_mascot.hpp"
 #include "codex.hpp"
+#include "portable.hpp"
 
 #include <QCloseEvent>
 #include <QComboBox>
@@ -18,6 +19,8 @@
 #include <QToolButton>
 
 QString AssistantDialog::workspace() {
+    if (const auto data = Portable::dataDirectory(); !data.isEmpty())
+        return QDir(data).filePath("aiassist");
     for (QDir candidate : {QDir(QCoreApplication::applicationDirPath()), QDir::current()}) {
         do {
             if (candidate.exists("aiassist/README.md") && candidate.exists("src/codex.cpp"))

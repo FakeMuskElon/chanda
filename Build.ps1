@@ -1,7 +1,8 @@
 param(
     [string] $QtRoot = (Join-Path $PSScriptRoot '.qt'),
     [switch] $Test,
-    [string] $OutputDirectory
+    [string] $OutputDirectory,
+    [switch] $Portable
 )
 
 $ErrorActionPreference = 'Stop'
@@ -12,6 +13,71 @@ $desktop = [Environment]::GetFolderPath('DesktopDirectory')
 if (-not $desktop) { throw 'Windows desktop directory was not found.' }
 $oldPath = $env:PATH
 $oldPlugins = $env:QT_PLUGIN_PATH
+
+function New-PortableArchive {
+    param([string] $InstallDirectory)
+
+    $cache = Join-Path $build 'CMakeCache.txt'
+    $version = Select-String -LiteralPath $cache -Pattern '^CMAKE_PROJECT_VERSION:STATIC=(\S+)$'
+    if (-not $version) { throw 'Unable to read the application version from CMake.' }
+    $version = $version.Matches[0].Groups[1].Value
+
+    $exe = Join-Path $InstallDirectory 'bin\Chanda.exe'
+    $header = [IO.BinaryReader]::new([IO.File]::OpenRead($exe))
+    try {
+        $header.BaseStream.Position = 0x3c
+        $header.BaseStream.Position = $header.ReadUInt32()
+        if ($header.ReadUInt32() -ne 0x4550) { throw 'Unexpected Windows executable format.' }
+        $architecture = switch ($header.ReadUInt16()) {
+            0x8664 { 'x64' }
+            0xaa64 { 'arm64' }
+            0x014c { 'x86' }
+            default { throw 'Unknown Windows executable architecture.' }
+        }
+    } finally {
+        $header.Dispose()
+    }
+
+    $archivePath = Join-Path $PSScriptRoot "dist\Chanda-$version-Windows-$architecture-portable.zip"
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $archivePath))
+    $temporaryPath = "$archivePath.$([Guid]::NewGuid().ToString('N')).tmp"
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    try {
+        $zip = [IO.Compression.ZipFile]::Open($temporaryPath, [IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach ($file in Get-ChildItem -LiteralPath $InstallDirectory -File -Recurse) {
+                $relative = $file.FullName.Substring($InstallDirectory.Length + 1).Replace('\', '/')
+                if ($relative -eq 'bin/qt.conf') { continue }
+                if ($relative.StartsWith('bin/')) {
+                    $relative = $relative.Substring(4)
+                } elseif ($relative -notmatch '^(plugins/|translations/|share/Chanda/licenses/)') {
+                    continue
+                }
+                [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $file.FullName, $relative)
+            }
+            $readme = Join-Path $PSScriptRoot 'windows\portable-readme.txt'
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $readme, 'README.txt')
+            [void]$zip.CreateEntry('Chanda.portable')
+            $config = [IO.StreamWriter]::new($zip.CreateEntry('qt.conf').Open())
+            try {
+                $config.WriteLine('[Paths]')
+                $config.WriteLine('Prefix = .')
+                $config.WriteLine('Binaries = .')
+                $config.WriteLine('Plugins = plugins')
+            } finally {
+                $config.Dispose()
+            }
+        } finally {
+            $zip.Dispose()
+        }
+        Move-Item -LiteralPath $temporaryPath -Destination $archivePath -Force
+    } finally {
+        if (Test-Path -LiteralPath $temporaryPath -PathType Leaf) {
+            Remove-Item -LiteralPath $temporaryPath -Force
+        }
+    }
+    $archivePath
+}
 
 try {
     $env:PATH = (Join-Path $qt 'bin') + ';' + $env:PATH
@@ -54,6 +120,9 @@ try {
     }
     $app = Join-Path $dist 'bin\Chanda.exe'
     if (-not (Test-Path -LiteralPath $app -PathType Leaf)) { throw "Missing application: $app" }
+    if ($Portable) {
+        New-PortableArchive -InstallDirectory $stage
+    }
     $shell = New-Object -ComObject WScript.Shell
     foreach ($directory in @($PSScriptRoot, $desktop) | Select-Object -Unique) {
         $shortcut = $shell.CreateShortcut((Join-Path $directory 'Chanda.lnk'))

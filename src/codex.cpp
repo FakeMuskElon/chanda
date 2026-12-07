@@ -1,4 +1,5 @@
 #include "codex.hpp"
+#include "portable.hpp"
 
 #include <QComboBox>
 #include <QBuffer>
@@ -51,6 +52,11 @@ QString executable() {
     if (!path.isEmpty())
         return QFileInfo(path).isFile() ? path : QString{};
 #ifdef Q_OS_WIN
+    if (!Portable::dataDirectory().isEmpty()) {
+        const auto local = QDir(QCoreApplication::applicationDirPath()).filePath("codex.exe");
+        if (QFileInfo(local).isFile())
+            return local;
+    }
     const auto found = QStandardPaths::findExecutable("codex.exe");
 #else
     const auto found = QStandardPaths::findExecutable("codex");

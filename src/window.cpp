@@ -5,6 +5,7 @@
 #include "codex.hpp"
 #include "editor.hpp"
 #include "files.hpp"
+#include "portable.hpp"
 
 #include <QApplication>
 #include <QCloseEvent>
@@ -86,8 +87,10 @@ QLabel *heading(const QString &text, QWidget *owner) {
 Window::Window(const QString &initial)
     : settings(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++") {
 #ifdef Q_OS_WIN
-    const auto data = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
-    importLegacySettings(settings, QDir(QDir(data).filePath("Listva")), defaultToolbar);
+    if (Portable::dataDirectory().isEmpty()) {
+        const auto data = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+        importLegacySettings(settings, QDir(QDir(data).filePath("Listva")), defaultToolbar);
+    }
 #endif
     const auto defaultTheme = settings.value("dark", true).toBool() ? "dark" : "light";
     themeId = Appearance::theme(settings.value("theme", defaultTheme).toString()).id;

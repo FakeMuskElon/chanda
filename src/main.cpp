@@ -1,10 +1,13 @@
 #include "window.hpp"
+#include "portable.hpp"
 
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QFileInfo>
 #include <QIcon>
 #include <QLibraryInfo>
+#include <QMessageBox>
+#include <QSettings>
 #include <QTranslator>
 
 int main(int argc, char **argv) {
@@ -26,6 +29,16 @@ int main(int argc, char **argv) {
     args.addVersionOption();
     args.addPositionalArgument("path", "Папка, ZIP-архив или текстовый файл при запуске.", "[path]");
     args.process(app);
+
+    if (const auto data = Portable::dataDirectory(); !data.isEmpty()) {
+        if (!QDir().mkpath(data) || !QFileInfo(data).isWritable()) {
+            QMessageBox::critical(nullptr, "чанда", "Не удалось открыть папку настроек portable-версии. "
+                "Распакуйте ZIP в папку, в которую можно записывать файлы.");
+            return 1;
+        }
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, data);
+        QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, data);
+    }
 
     Window window(args.positionalArguments().value(0));
     window.show();
