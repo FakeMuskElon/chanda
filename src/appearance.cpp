@@ -156,13 +156,17 @@ QIcon icon(Icon shape) {
 const std::array<Theme, 4> &themes() {
     static const std::array<Theme, 4> choices{{
         {"light", "Светлая", "#f4f6f1", "#ffffff", "#f5f8f3", "#d4ddd4",
-            "#26362d", "#51695c", "#2b6b4d", "#cfe8d8", "#26362d", false},
+            "#26362d", "#51695c", "#2b6b4d", "#cfe8d8", "#26362d", false,
+            {"#6840a0", "#2b6b4d", "#a04a23", "#576c61", "#005994", "#445964"}},
         {"dark", "Тёмная", "#171e1d", "#202827", "#232d2a", "#39443f",
-            "#e4ece6", "#a5b7ad", "#74c49c", "#345744", "#e4ece6", false},
+            "#e4ece6", "#a5b7ad", "#74c49c", "#345744", "#e4ece6", false,
+            {"#cba9ff", "#a6db95", "#ffc284", "#96aca6", "#8fd6fd", "#c1cbd2"}},
         {"norton", "Norton Commander", "#080f39", "#091c6a", "#122979", "#55c8d6",
-            "#e2f5ff", "#abc7ed", "#8ff1fa", "#67e4e6", "#061a49", true},
+            "#e2f5ff", "#abc7ed", "#8ff1fa", "#67e4e6", "#061a49", true,
+            {"#81f1ff", "#ffed9b", "#ffc3e5", "#a0b7e5", "#a9f6c6", "#cedcff"}},
         {"matrix", "Матрица", "#030b07", "#06100a", "#0a1a10", "#285634",
-            "#a4f3af", "#7da88b", "#5dff88", "#145227", "#e0ffe6", true}
+            "#a4f3af", "#7da88b", "#5dff88", "#145227", "#e0ffe6", true,
+            {"#5dff88", "#c4f99a", "#e1ffbb", "#7da88b", "#76e8be", "#8eba98"}}
     }};
     return choices;
 }
@@ -172,6 +176,20 @@ const Theme &theme(const QString &id) {
         if (id == candidate.id)
             return candidate;
     return themes().at(1);
+}
+
+SyntaxColors syntaxColors(const QColor &background) {
+    const Theme *matching = &themes().at(qGray(background.rgb()) < 128 ? 1 : 0);
+    for (const auto &candidate : themes()) {
+        if (background == QColor(candidate.surface)) {
+            matching = &candidate;
+            break;
+        }
+    }
+    SyntaxColors colors;
+    for (size_t i = 0; i < colors.size(); ++i)
+        colors[i] = QColor(matching->syntax[i]);
+    return colors;
 }
 
 void apply(const Theme &colors) {
@@ -218,6 +236,10 @@ void apply(const Theme &colors) {
         QToolButton:pressed, QPushButton:pressed { background: %6; color: %7; }
         QToolButton:disabled, QPushButton:disabled { color: %2; }
         QToolButton#qt_toolbar_ext_button { padding: 0; border: 0; }
+        QFrame#performanceWidget { background: %5; border: 1px solid %4; border-radius: %8px; }
+        QFrame#performanceWidget QToolButton { padding: 0px 4px; }
+        QFrame#performanceWidget QProgressBar { background: %3; border: 0; }
+        QFrame#performanceWidget QProgressBar::chunk { background: %1; }
         QLineEdit, QComboBox { min-height: 23px; border: 1px solid %4;
             border-radius: %8px; padding: 3px 7px; background: %5; }
         QLineEdit:focus, QComboBox:focus, QPushButton:focus, QToolButton:focus { border-color: %1; }

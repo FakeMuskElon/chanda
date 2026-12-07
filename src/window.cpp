@@ -5,9 +5,11 @@
 #include "codex.hpp"
 #include "editor.hpp"
 #include "files.hpp"
+#include "performance_widget.hpp"
 #include "portable.hpp"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QDialog>
@@ -15,6 +17,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -146,6 +149,8 @@ Window::Window(const QString &initial)
             addLocation(places, label, path, QStyle::SP_DirIcon);
     }
     places->setFixedHeight(qMax(28, places->count() * 29));
+    favorites->setMinimumHeight(28);
+    drives->setMinimumHeight(28);
     for (const auto &drive : QDir::drives())
         addLocation(drives, QDir::toNativeSeparators(drive.absoluteFilePath()), drive.absoluteFilePath(), QStyle::SP_DriveHDIcon);
     drives->setMaximumHeight(qBound(30, drives->count() * 30, 130));
@@ -167,6 +172,12 @@ Window::Window(const QString &initial)
     stack->addWidget(favorites, 2);
     stack->addWidget(heading("Диски", side));
     stack->addWidget(drives, 1);
+    performanceWidget = new PerformanceWidget(settings.value("widgets/performancePage", 0).toInt(), side);
+    stack->addWidget(performanceWidget);
+    performanceWidget->setVisible(settings.value("widgets/performance", false).toBool());
+    connect(performanceWidget, &PerformanceWidget::pageChanged, this, [this](int page) {
+        settings.setValue("widgets/performancePage", page);
+    });
     auto *settingsButton = new QToolButton(side);
     settingsButton->setObjectName("settingsButton");
     settingsButton->setText("Настройки");
@@ -284,6 +295,19 @@ void Window::openSettings() {
     choice->setCurrentIndex(choice->findData(themeId));
     form->addRow("Тема оформления", choice);
     box->addLayout(form);
+
+    auto *widgets = new QGroupBox("Виджеты", dialog);
+    auto *widgetOptions = new QVBoxLayout(widgets);
+    auto *performance = new QCheckBox("Производительность", widgets);
+    performance->setObjectName("enablePerformanceWidget");
+    performance->setChecked(!performanceWidget->isHidden());
+    widgetOptions->addWidget(performance);
+    box->addWidget(widgets);
+    connect(performance, &QCheckBox::toggled, this, [this](bool enabled) {
+        performanceWidget->setVisible(enabled);
+        settings.setValue("widgets/performance", enabled);
+        settings.sync();
+    });
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
     buttons->button(QDialogButtonBox::Close)->setText("Закрыть");

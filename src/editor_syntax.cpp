@@ -191,25 +191,19 @@ EditorHighlighter::EditorHighlighter(QTextDocument *document, EditorLanguage lan
 }
 
 void EditorHighlighter::setBackground(const QColor &background) {
-    const bool dark = qGray(background.rgb()) < 128;
-    if (colorsReady && darkness == dark)
+    const auto palette = Appearance::syntaxColors(background);
+    if (colors == palette)
         return;
-    darkness = dark;
-    colorsReady = true;
-    const std::array<QColor, ColorCount> palette = dark ?
-        std::array<QColor, ColorCount>{QColor("#cba9ff"), QColor("#a6db95"), QColor("#ffc284"),
-            QColor("#96aca6"), QColor("#8fd6fd"), QColor("#c1cbd2")} :
-        std::array<QColor, ColorCount>{QColor("#673ab7"), QColor("#2c683f"), QColor("#a04a23"),
-            QColor("#626e68"), QColor("#005994"), QColor("#445964")};
+    colors = palette;
     for (size_t i = 0; i < formats.size(); ++i)
-        formats[i].setForeground(palette[i]);
-    formats[Comment].setFontItalic(true);
-    formats[Keyword].setFontWeight(QFont::DemiBold);
+        formats[i].setForeground(colors[i]);
+    formats[size_t(Comment)].setFontItalic(true);
+    formats[size_t(Keyword)].setFontWeight(QFont::DemiBold);
     rehighlight();
 }
 
 void EditorHighlighter::color(qsizetype position, qsizetype length, Color kind) {
-    setFormat(int(position), int(length), formats[kind]);
+    setFormat(int(position), int(length), formats[size_t(kind)]);
 }
 
 void EditorHighlighter::highlightBlock(const QString &text) {

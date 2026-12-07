@@ -15,6 +15,7 @@ class QToolButton;
 class Browser;
 class Codex;
 class AssistantDialog;
+class PerformanceWidget;
 class TextEditor;
 
 class Window final : public QMainWindow {
@@ -53,6 +54,7 @@ private:
     QToolButton *codexHistoryButton = nullptr;
     Codex *historyClient = nullptr;
     AssistantDialog *assistant = nullptr;
+    PerformanceWidget *performanceWidget = nullptr;
     QListWidget *favorites = nullptr;
     QHash<TextEditor *, QPointer<Browser>> editorOrigins;
     QStringList favoritePaths;

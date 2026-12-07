@@ -1,6 +1,6 @@
 #pragma once
 
-#include <QColor>
+#include "appearance.hpp"
 #include <QRegularExpression>
 #include <QSet>
 #include <QSyntaxHighlighter>
@@ -23,7 +23,8 @@ protected:
     void highlightBlock(const QString &text) override;
 
 private:
-    enum Color { Keyword, Literal, Number, Comment, Name, Punctuation, ColorCount };
+    using Color = Appearance::SyntaxToken;
+    using enum Color;
     void color(qsizetype position, qsizetype length, Color kind);
     void highlightCode(const QString &text);
     void highlightMarkup(const QString &text);
@@ -33,7 +34,6 @@ private:
     QRegularExpression tokens;
     QSet<QString> keywords;
     QString blockCloser;
-    std::array<QTextCharFormat, ColorCount> formats;
-    bool darkness = false;
-    bool colorsReady = false;
+    std::array<QTextCharFormat, Appearance::syntaxColorCount> formats;
+    Appearance::SyntaxColors colors;
 };

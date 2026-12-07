@@ -11,6 +11,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QBuffer>
+#include <QCheckBox>
 #include <QContextMenuEvent>
 #include <QClipboard>
 #include <QDropEvent>
@@ -649,10 +650,35 @@ private slots:
     void themes() {
         QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++");
         prefs.remove("theme");
+        prefs.remove("tabs");
         prefs.setValue("dark", false);
-        Window window(tmp.path());
+        QTemporaryDir folder(tmp.filePath("theme-syntax-XXXXXX"));
+        QVERIFY(folder.isValid());
+        const auto path = folder.filePath("theme.cpp");
+        QVERIFY(put(path, "#include <QComboBox>\n"));
+        Window window(folder.path());
         window.show();
         QCOMPARE(qApp->palette().color(QPalette::Window), QColor("#f4f6f1"));
+        auto *tabs = window.findChild<QTabWidget *>("mainTabs");
+        auto *view = tabs->currentWidget()->findChild<QTableView *>("fileList");
+        auto *preview = tabs->currentWidget()->findChild<QPlainTextEdit *>("previewText");
+        QVERIFY(view && preview);
+        QTRY_COMPARE(view->model()->rowCount(), 1);
+        view->selectRow(0);
+        if (!preview->isVisible())
+            QTest::keyClick(view, Qt::Key_P, Qt::AltModifier);
+        QTRY_VERIFY(!preview->document()->begin().layout()->formats().isEmpty());
+        window.openTextFile(path);
+        auto *editor = qobject_cast<TextEditor *>(tabs->currentWidget());
+        QVERIFY(editor);
+        auto *source = editor->findChild<QPlainTextEdit *>("editorText");
+        QVERIFY(source);
+        const auto keyword = [](QPlainTextEdit *edit) {
+            const auto formats = edit->document()->begin().layout()->formats();
+            return formats.isEmpty() ? QColor{} : formats.front().format.foreground().color();
+        };
+        QCOMPARE(keyword(source), QColor("#6840a0"));
+        QCOMPARE(keyword(preview), keyword(source));
         auto *button = window.findChild<QToolButton *>("settingsButton");
         QVERIFY(button);
         button->click();
@@ -666,11 +692,18 @@ private slots:
         QCOMPARE(qApp->palette().color(QPalette::Base), QColor("#091c6a"));
         QCOMPARE(qApp->palette().color(QPalette::HighlightedText), QColor("#061a49"));
         QCOMPARE(qApp->font().styleHint(), QFont::Monospace);
+        QCOMPARE(keyword(source), QColor("#81f1ff"));
+        QCOMPARE(keyword(preview), keyword(source));
         selector->setCurrentIndex(selector->findData("dark"));
         QCOMPARE(qApp->palette().color(QPalette::Window), QColor("#171e1d"));
+        QCOMPARE(keyword(source), QColor("#cba9ff"));
+        QCOMPARE(keyword(preview), keyword(source));
         selector->setCurrentIndex(selector->findData("matrix"));
         QCOMPARE(qApp->palette().color(QPalette::Window), QColor("#030b07"));
         QCOMPARE(selector->currentText(), "Матрица");
+        QCOMPARE(keyword(source), QColor("#5dff88"));
+        QCOMPARE(keyword(preview), keyword(source));
+        QVERIFY(!editor->modified());
         prefs.sync();
         QCOMPARE(prefs.value("theme").toString(), "matrix");
         dialog->close();
@@ -682,6 +715,66 @@ private slots:
         auto *restored = reopened.findChild<QComboBox *>("appearanceTheme");
         QVERIFY(restored);
         QCOMPARE(restored->currentData().toString(), "matrix");
+    }
+    void performanceWidget() {
+        QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++");
+        prefs.remove("widgets");
+        prefs.remove("navigationVisible");
+        const auto cleanup = qScopeGuard([&] { prefs.remove("widgets"); prefs.remove("navigationVisible"); });
+        Window window(tmp.path());
+        window.resize(window.minimumSize());
+        window.show();
+        auto *widget = window.findChild<QWidget *>("performanceWidget");
+        QVERIFY(widget && widget->isHidden());
+        window.findChild<QToolButton *>("settingsButton")->click();
+        auto *dialog = window.findChild<QDialog *>("appSettings");
+        auto *enable = dialog->findChild<QCheckBox *>("enablePerformanceWidget");
+        QVERIFY(enable && !enable->isChecked());
+        enable->click();
+        QVERIFY(widget->isVisible());
+        auto *page = widget->findChild<QLabel *>("performancePage");
+        auto *reading = widget->findChild<QLabel *>("performanceReading");
+        auto *next = widget->findChild<QToolButton *>("performanceNext");
+        auto *previous = widget->findChild<QToolButton *>("performancePrevious");
+        auto *timer = widget->findChild<QTimer *>();
+        QVERIFY(page && reading && next && previous && timer && timer->isActive());
+        QCOMPARE(page->text(), "CPU");
+#ifdef Q_OS_WIN
+        QTRY_VERIFY(reading->text().startsWith("Загрузка "));
+#endif
+        previous->click();
+        QCOMPARE(page->text(), "Диск");
+        next->click();
+        QCOMPARE(page->text(), "CPU");
+        next->click();
+        QCOMPARE(page->text(), "GPU");
+        next->click();
+        QCOMPARE(page->text(), "ОЗУ");
+#ifdef Q_OS_WIN
+        QVERIFY(reading->text().startsWith("Занято "));
+#endif
+        next->click();
+        QCOMPARE(page->text(), "LAN");
+        next->click();
+        QCOMPARE(page->text(), "Wi-Fi");
+        dialog->close();
+        auto *navigation = window.findChild<QToolButton *>("navigationToggle");
+        navigation->click();
+        QVERIFY(!widget->isVisible() && !timer->isActive());
+        navigation->click();
+        QVERIFY(widget->isVisible() && timer->isActive());
+        window.close();
+
+        Window reopened(tmp.path());
+        reopened.show();
+        auto *restored = reopened.findChild<QWidget *>("performanceWidget");
+        QVERIFY(restored && restored->isVisible());
+        QCOMPARE(restored->findChild<QLabel *>("performancePage")->text(), "Wi-Fi");
+        reopened.findChild<QToolButton *>("settingsButton")->click();
+        auto *restoredOption = reopened.findChild<QCheckBox *>("enablePerformanceWidget");
+        QVERIFY(restoredOption && restoredOption->isChecked());
+        restoredOption->click();
+        QVERIFY(restored->isHidden());
     }
     void navigationAndCommands() {
         QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++");
