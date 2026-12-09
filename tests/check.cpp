@@ -22,6 +22,7 @@
 #include <QToolButton>
 #include <QComboBox>
 #include <QFile>
+#include <QFileDialog>
 #include <QFontDatabase>
 #include <QInputDialog>
 #include <QJsonDocument>
@@ -1323,7 +1324,23 @@ frames = [
             connect(connection, &QTcpSocket::readyRead, connection, [connection] {
                 if (!connection->canReadLine())
                     return;
-                const bool second = connection->readLine().startsWith("GET /two");
+                const auto request = connection->readLine();
+                if (request.startsWith("GET /export")) {
+                    connection->write("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
+                                      "<a id='save' download='export.txt'>Download</a><script>"
+                                      "save.href = URL.createObjectURL(new Blob(['exported text'])); save.click();</script>");
+                    connection->disconnectFromHost();
+                    return;
+                }
+                if (request.startsWith("GET /attachment")) {
+                    connection->write("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+                                      "Content-Disposition: attachment; filename=report.bin\r\n"
+                                      "Content-Length: 5\r\nConnection: close\r\n\r\n");
+                    connection->write("a\0b\r\n", 5);
+                    connection->disconnectFromHost();
+                    return;
+                }
+                const bool second = request.startsWith("GET /two");
                 const QByteArray title = second ? "Second page" : "First page";
                 const QByteArray page = "<!doctype html><title>Loading</title><script>document.title='" + title +
                     "';</script><main>WebEngine check</main><p hidden>hidden-test</p>"
@@ -1389,6 +1406,52 @@ frames = [
         QCOMPARE(items.last().toObject()["text"].toString(), "Вопрос по источнику");
         tabs->tabCloseRequested(tabs->currentIndex());
         QCOMPARE(tabs->currentWidget(), converted);
+        tabs->setCurrentWidget(tab);
+        const auto saved = tmp.filePath("Скачанный файл.bin");
+        const auto cancelled = tmp.filePath("Отмена.bin");
+        const auto exported = tmp.filePath("Экспорт.txt");
+        int prompts = 0;
+        QString suggested;
+        QTimer answer;
+        connect(&answer, &QTimer::timeout, &window, [&] {
+            auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+            if (!dialog)
+                return;
+            suggested = QFileInfo(dialog->selectedFiles().value(0)).fileName();
+            if (++prompts != 2) {
+                const auto target = prompts == 1 ? saved : exported;
+                dialog->setDirectory(tmp.path());
+                auto *name = dialog->findChild<QLineEdit *>("fileNameEdit");
+                if (!name) {
+                    dialog->reject();
+                    QFAIL("Missing filename field");
+                }
+                name->setText(QFileInfo(target).fileName());
+                QMetaObject::invokeMethod(dialog, "accept");
+            } else {
+                dialog->selectFile(cancelled);
+                dialog->reject();
+            }
+        });
+        answer.start(50);
+        navigate("attachment");
+        QTRY_COMPARE_WITH_TIMEOUT(prompts, 1, 15000);
+        QTRY_COMPARE_WITH_TIMEOUT(get(saved), QByteArray("a\0b\r\n", 5), 15000);
+        QCOMPARE(suggested, "report.bin");
+        const auto completed = [&] {
+            for (auto *label : tab->findChildren<QLabel *>())
+                if (label->isVisible() && label->text().contains(QDir::toNativeSeparators(saved)))
+                    return true;
+            return false;
+        };
+        QTRY_VERIFY(completed());
+        navigate("attachment?cancel");
+        QTRY_COMPARE_WITH_TIMEOUT(prompts, 2, 15000);
+        QVERIFY(!QFileInfo::exists(cancelled));
+        navigate("export");
+        QTRY_COMPARE_WITH_TIMEOUT(get(exported), QByteArray("exported text"), 15000);
+        QCOMPARE(suggested, "export.txt");
+        answer.stop();
         settingsButton->click();
         option = window.findChild<QCheckBox *>("enableWebBrowser");
         QVERIFY(option && option->isChecked());
@@ -1562,6 +1625,7 @@ int main(int argc, char **argv) {
         return mockServer();
 #ifdef CHANDA_WEB_BROWSER
     QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
+    QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
 #endif
     QApplication app(argc, argv);
     Checks checks;
