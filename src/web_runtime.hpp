@@ -18,7 +18,7 @@ public:
     QString message() const;
     void start();
     void cancel();
-    QWidget *createPage(const QUrl &initial, QWidget *parent, WebPlugin::SourceAction openCodex);
+    QWidget *createPage(const QUrl &initial, QWidget *parent, WebDownloads *downloads, WebPlugin::SourceAction openCodex);
 
 signals:
     void changed();

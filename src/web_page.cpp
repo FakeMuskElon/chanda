@@ -7,7 +7,6 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
-#include <QLocale>
 #include <QObject>
 #include <QPointer>
 #include <QShortcut>
@@ -28,7 +27,7 @@ bool isWebUrl(const QUrl &url) {
     return url.isValid() && !url.host().isEmpty() && (url.scheme() == "http" || url.scheme() == "https");
 }
 
-void saveDownload(QWebEngineDownloadRequest *request, QWidget *tab, QVBoxLayout *layout) {
+void saveDownload(QWebEngineDownloadRequest *request, QWidget *tab, WebDownloads *downloads) {
     using Download = QWebEngineDownloadRequest;
     if (request->state() != Download::DownloadRequested)
         return;
@@ -47,49 +46,24 @@ void saveDownload(QWebEngineDownloadRequest *request, QWidget *tab, QVBoxLayout 
     const QFileInfo target(path);
     request->setDownloadDirectory(target.absolutePath());
     request->setDownloadFileName(target.fileName());
-    auto *row = new QWidget(tab);
-    auto *line = new QHBoxLayout(row);
-    line->setContentsMargins(0, 0, 0, 0);
-    auto *label = new QLabel(row);
-    label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    label->setTextFormat(Qt::PlainText);
-    label->setToolTip(QDir::toNativeSeparators(path));
-    auto *button = new QToolButton(row);
-    button->setText("Отменить");
-    line->addWidget(label, 1);
-    line->addWidget(button);
-    layout->insertWidget(layout->count() - 1, row);
-    const auto progress = [request, label, name = target.fileName()] {
-        const QLocale locale;
-        auto size = locale.formattedDataSize(request->receivedBytes());
-        if (request->totalBytes() > 0)
-            size += " из " + locale.formattedDataSize(request->totalBytes());
-        label->setText(QString("Скачивание «%1» — %2").arg(name, size));
+    const auto id = downloads->started(target.absoluteFilePath(), [pending] {
+        if (pending)
+            pending->cancel();
+    });
+    const auto progress = [request, downloads, id] {
+        downloads->progress(id, request->receivedBytes(), request->totalBytes());
     };
-    QObject::connect(request, &Download::receivedBytesChanged, row, progress);
-    QObject::connect(request, &Download::totalBytesChanged, row, progress);
-    QObject::connect(button, &QToolButton::clicked, request, &Download::cancel);
-    QObject::connect(request, &Download::isFinishedChanged, row, [request, label, button, row, path] {
+    QObject::connect(request, &Download::receivedBytesChanged, downloads, progress);
+    QObject::connect(request, &Download::totalBytesChanged, downloads, progress);
+    QObject::connect(request, &Download::isFinishedChanged, downloads, [request, downloads, id] {
         if (!request->isFinished())
             return;
-        switch (request->state()) {
-        case Download::DownloadCompleted:
-            label->setText("Сохранено в " + QDir::toNativeSeparators(path));
-            break;
-        case Download::DownloadInterrupted:
-            label->setText(QString("Не удалось скачать «%1». %2").arg(request->downloadFileName(), request->interruptReasonString()));
-            break;
-        default:
-            row->deleteLater();
-            return;
-        }
-        button->setText("Закрыть");
-        QObject::disconnect(button, nullptr, request, nullptr);
-        QObject::connect(button, &QToolButton::clicked, row, &QObject::deleteLater);
+        const auto error = request->state() == Download::DownloadInterrupted ? request->interruptReasonString() : QString{};
+        downloads->finished(id, request->state() == Download::DownloadCompleted, error);
+        request->deleteLater();
     });
-    QObject::connect(request, &Download::isFinishedChanged, request, [request] {
-        if (request->isFinished())
-            request->deleteLater();
+    QObject::connect(request, &QObject::destroyed, downloads, [downloads, id] {
+        downloads->finished(id, false, {});
     });
     progress();
     request->accept();
@@ -112,7 +86,7 @@ class ChromiumPlugin final : public QObject, public WebPlugin {
     Q_INTERFACES(WebPlugin)
 
 public:
-    QWidget *createPage(const QUrl &initial, QWidget *parent, SourceAction openCodex) override {
+    QWidget *createPage(const QUrl &initial, QWidget *parent, WebDownloads *downloads, SourceAction openCodex) override {
         auto *widget = new QWidget(parent);
         widget->setObjectName("webPage");
         auto *layout = new QVBoxLayout(widget);
@@ -151,6 +125,15 @@ public:
         address->setPlaceholderText("Адрес сайта");
         address->setAccessibleName("Адрес сайта");
         controls->addWidget(address, 1);
+        auto *history = new QToolButton(widget);
+        history->setText("Загрузки");
+        history->setObjectName("webDownloadsButton");
+        history->setToolTip("Загрузки (Ctrl+J)");
+        controls->addWidget(history);
+        connect(history, &QToolButton::clicked, downloads, &WebDownloads::openHistory);
+        auto *showDownloads = new QShortcut(QKeySequence("Ctrl+J"), widget);
+        showDownloads->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(showDownloads, &QShortcut::activated, downloads, &WebDownloads::openHistory);
         auto *codex = new QToolButton(widget);
         codex->setObjectName("sourceCodexButton");
         codex->setText("Codex");
@@ -164,9 +147,9 @@ public:
         status->hide();
         layout->addWidget(status);
         layout->addWidget(view, 1);
-        connect(page->profile(), &QWebEngineProfile::downloadRequested, widget, [page, widget, layout](QWebEngineDownloadRequest *request) {
+        connect(page->profile(), &QWebEngineProfile::downloadRequested, widget, [page, widget, downloads](QWebEngineDownloadRequest *request) {
             if (request->page() == page)
-                saveDownload(request, widget, layout);
+                saveDownload(request, widget, downloads);
         });
 
         connect(address, &QLineEdit::returnPressed, widget, [address, status, view] {

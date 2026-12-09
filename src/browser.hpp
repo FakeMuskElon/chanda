@@ -23,7 +23,7 @@ class Window;
 class Browser final : public QWidget {
     Q_OBJECT
 public:
-    Browser(Window *window, const QString &path, const QJsonObject &state = {});
+    Browser(Window *window, const QString &path, const QJsonObject &state = {}, const QString &initialSelection = {});
     ~Browser() override;
     QString folder() const;
     QString title() const;

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Chanda VERSION 1.9.1 LANGUAGES C CXX)
+project(Chanda VERSION 1.10.0 LANGUAGES C CXX)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Concurrent Svg Network)
 qt_standard_project_setup()
@@ -52,7 +52,7 @@ if(CHANDA_MEDIA_PLAYER)
     add_dependencies(listva_core chanda_media)
 endif()
 if(CHANDA_WEB_BROWSER)
-    target_sources(listva_core PRIVATE src/web_runtime.cpp src/web_runtime.hpp)
+    target_sources(listva_core PRIVATE src/web_runtime.cpp src/web_runtime.hpp src/downloads_tab.cpp src/downloads_tab.hpp)
     target_compile_definitions(listva_core PUBLIC CHANDA_WEB_BROWSER)
     add_dependencies(listva_core chanda_web)
     if(WIN32 AND (NOT MSVC OR NOT Qt6_VERSION VERSION_EQUAL "6.12.1" OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR

@@ -202,7 +202,7 @@ protected:
     }
 };
 
-Browser::Browser(Window *owner, const QString &path, const QJsonObject &saved) : QWidget(owner), window(owner) {
+Browser::Browser(Window *owner, const QString &path, const QJsonObject &saved, const QString &initialSelection) : QWidget(owner), window(owner) {
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
     outer->setSpacing(6);
@@ -399,7 +399,7 @@ Browser::Browser(Window *owner, const QString &path, const QJsonObject &saved) :
     rebuildToolbar();
     shortcuts();
     restoring = true;
-    hidden = saved["hidden"].toBool();
+    hidden = saved["hidden"].toBool() || (!initialSelection.isEmpty() && QFileInfo(initialSelection).isHidden());
     query->setText(saved["query"].toString());
     deep->setChecked(saved["deep"].toBool());
     const auto f = saved["filter"].toObject();
@@ -421,6 +421,8 @@ Browser::Browser(Window *owner, const QString &path, const QJsonObject &saved) :
         scrollPosition = saved["scrollY"].toInt(-1);
         navigate(history.at(position), saved["selection"].toString(), false);
     }
+    else if (!initialSelection.isEmpty())
+        navigate({path, {}, false}, initialSelection);
     else
         go(path.isEmpty() ? QDir::homePath() : path);
     if (position < 0)

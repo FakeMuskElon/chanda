@@ -49,6 +49,7 @@
 #include <QTextLayout>
 #include <QTimer>
 #include <QToolBar>
+#include <QTreeWidget>
 #include <QtTest>
 #include <iostream>
 #ifdef CHANDA_WEB_BROWSER
@@ -1319,12 +1320,21 @@ frames = [
 
         QTcpServer server;
         QVERIFY(server.listen(QHostAddress::LocalHost));
+        QPointer<QTcpSocket> slowTransfer;
         connect(&server, &QTcpServer::newConnection, this, [&] {
             auto *connection = server.nextPendingConnection();
-            connect(connection, &QTcpSocket::readyRead, connection, [connection] {
+            connect(connection, &QTcpSocket::readyRead, connection, [connection, &slowTransfer] {
                 if (!connection->canReadLine())
                     return;
                 const auto request = connection->readLine();
+                if (request.startsWith("GET /slow")) {
+                    slowTransfer = connection;
+                    connection->write("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+                                      "Content-Disposition: attachment; filename=stream.bin\r\n"
+                                      "Content-Length: 8196\r\nConnection: close\r\n\r\n");
+                    connection->write(QByteArray(8192, 'x'));
+                    return;
+                }
                 if (request.startsWith("GET /export")) {
                     connection->write("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
                                       "<a id='save' download='export.txt'>Download</a><script>"
@@ -1419,7 +1429,7 @@ frames = [
                 return;
             suggested = QFileInfo(dialog->selectedFiles().value(0)).fileName();
             if (++prompts != 2) {
-                const auto target = prompts == 1 ? saved : exported;
+                const auto target = prompts == 1 ? saved : prompts == 3 ? exported : tmp.filePath("stream.bin");
                 dialog->setDirectory(tmp.path());
                 auto *name = dialog->findChild<QLineEdit *>("fileNameEdit");
                 if (!name) {
@@ -1438,20 +1448,54 @@ frames = [
         QTRY_COMPARE_WITH_TIMEOUT(prompts, 1, 15000);
         QTRY_COMPARE_WITH_TIMEOUT(get(saved), QByteArray("a\0b\r\n", 5), 15000);
         QCOMPARE(suggested, "report.bin");
-        const auto completed = [&] {
-            for (auto *label : tab->findChildren<QLabel *>())
-                if (label->isVisible() && label->text().contains(QDir::toNativeSeparators(saved)))
-                    return true;
-            return false;
-        };
-        QTRY_VERIFY(completed());
+        auto *historyButton = tab->findChild<QToolButton *>("webDownloadsButton");
+        QVERIFY(historyButton);
+        historyButton->click();
+        auto *history = tabs->currentWidget();
+        QCOMPARE(history->objectName(), "downloadsTab");
+        auto *records = history->findChild<QTreeWidget *>();
+        QVERIFY(records);
+        QTRY_COMPARE(records->topLevelItemCount(), 1);
+        QTRY_COMPARE(records->topLevelItem(0)->text(2), "Сохранено");
+        QCOMPARE(records->topLevelItem(0)->text(0), QFileInfo(saved).fileName());
+        QCOMPARE(records->topLevelItem(0)->text(1), QDir::toNativeSeparators(tmp.path()));
+        records->setCurrentItem(records->topLevelItem(0));
+        history->findChild<QPushButton *>("revealDownload")->click();
+        auto *folder = qobject_cast<Browser *>(tabs->currentWidget());
+        QVERIFY(folder);
+        QCOMPARE(folder->folder(), tmp.path());
+        QTRY_VERIFY(folder->state()["selected"].toArray().contains(saved));
+        tabs->setCurrentWidget(converted);
+        converted->findChild<QToolButton *>("webDownloadsButton")->click();
+        QCOMPARE(tabs->currentWidget(), history);
+        tabs->tabCloseRequested(tabs->currentIndex());
+        tabs->setCurrentWidget(tab);
         navigate("attachment?cancel");
         QTRY_COMPARE_WITH_TIMEOUT(prompts, 2, 15000);
         QVERIFY(!QFileInfo::exists(cancelled));
         navigate("export");
         QTRY_COMPARE_WITH_TIMEOUT(get(exported), QByteArray("exported text"), 15000);
         QCOMPARE(suggested, "export.txt");
+        historyButton->click();
+        QCOMPARE(tabs->currentWidget(), history);
+        QTRY_COMPARE(records->topLevelItemCount(), 2);
+        QTRY_COMPARE(records->topLevelItem(0)->text(2), "Сохранено");
+        tabs->setCurrentWidget(tab);
+        navigate("slow");
+        QTRY_COMPARE_WITH_TIMEOUT(prompts, 4, 15000);
+        QTRY_COMPARE(records->topLevelItemCount(), 3);
+        tabs->tabCloseRequested(tabs->indexOf(tab));
+        QTest::qWait(50);
+        QVERIFY(slowTransfer);
+        slowTransfer->write("done");
+        slowTransfer->disconnectFromHost();
+        QTRY_COMPARE_WITH_TIMEOUT(records->topLevelItem(0)->text(2), "Сохранено", 15000);
+        QCOMPARE(get(tmp.filePath("stream.bin")), QByteArray(8192, 'x') + "done");
         answer.stop();
+        Window reopened(tmp.path());
+        auto *restored = reopened.findChild<QWidget *>("downloadsTab")->findChild<QTreeWidget *>();
+        QCOMPARE(restored->topLevelItemCount(), 3);
+        QCOMPARE(restored->topLevelItem(0)->text(0), "stream.bin");
         settingsButton->click();
         option = window.findChild<QCheckBox *>("enableWebBrowser");
         QVERIFY(option && option->isChecked());
@@ -1575,6 +1619,55 @@ frames = [
         wav.append(QByteArray(audioLength, '\0'));
         const auto audio = tmp.filePath("sample.wav");
         QVERIFY(put(audio, wav));
+        const auto other = tmp.filePath("Второй.wav");
+        QVERIFY(put(other, wav));
+        QImage art(40, 40, QImage::Format_RGB32);
+        art.fill(Qt::darkBlue);
+        QVERIFY(art.save(tmp.filePath("cover.png")));
+        button->click();
+        auto *playlistPage = tabs->currentWidget();
+        auto *playlist = playlistPage->findChild<QListWidget *>("mediaPlaylist");
+        QVERIFY(playlist && playlist->count() == 0);
+        const auto tabCount = tabs->count();
+        tabs->setCurrentWidget(origin);
+        auto *fileList = origin->findChild<QTableView *>("fileList");
+        QVERIFY(fileList);
+        const auto doubleClickFile = [fileList](const QString &path) {
+            const auto matches = [&] {
+                return fileList->model()->match(fileList->model()->index(0, 0), Qt::DisplayRole,
+                    QFileInfo(path).fileName(), 1, Qt::MatchExactly);
+            };
+            QTRY_VERIFY(!matches().isEmpty());
+            const auto index = matches().first();
+            fileList->scrollTo(index);
+            const auto point = fileList->visualRect(index).center();
+            QTest::mouseClick(fileList->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+            QTest::mouseDClick(fileList->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+        };
+        doubleClickFile(audio);
+        doubleClickFile(other);
+        QCOMPARE(tabs->currentWidget(), origin);
+        QCOMPARE(tabs->count(), tabCount);
+        QCOMPARE(playlist->count(), 2);
+        auto *backend = playlistPage->findChild<QObject *>("mediaPlayback");
+        QVERIFY(backend);
+        QCOMPARE(backend->property("source").toUrl().toLocalFile(), audio);
+        button->click();
+        QCOMPARE(tabs->currentWidget(), playlistPage);
+        QTRY_VERIFY(playlistPage->findChild<QLabel *>("mediaCover")->isVisible());
+        QTRY_COMPARE_WITH_TIMEOUT(backend->property("source").toUrl().toLocalFile(), other, 10000);
+        playlist->setCurrentRow(0);
+        auto *remove = playlistPage->findChild<QToolButton *>("removeTrack");
+        remove->click();
+        QCOMPARE(playlist->count(), 1);
+        QCOMPARE(backend->property("source").toUrl().toLocalFile(), other);
+        playlist->setCurrentRow(0);
+        remove->click();
+        QCOMPARE(playlist->count(), 0);
+        QVERIFY(backend->property("source").toUrl().isEmpty());
+        QVERIFY(QFileInfo::exists(audio) && QFileInfo::exists(other));
+        tabs->tabCloseRequested(tabs->currentIndex());
+        QCOMPARE(tabs->currentWidget(), origin);
         const auto verify = [&](const QString &file, const char *property) {
             QVERIFY(window.openMedia(file, origin));
             auto *page = tabs->currentWidget();
@@ -1587,6 +1680,18 @@ frames = [
             QCOMPARE(tabs->currentWidget(), origin);
         };
         verify(audio, "hasAudio");
+        if (const auto tagged = qEnvironmentVariable("CHANDA_CHECK_MEDIA_COVER"); !tagged.isEmpty()) {
+            QVERIFY(window.openMedia(tagged, origin));
+            auto *page = tabs->currentWidget();
+            auto *cover = page->findChild<QLabel *>("mediaCover");
+            QVERIFY(cover);
+            QTRY_VERIFY_WITH_TIMEOUT(cover->isVisible() && !cover->pixmap().isNull(), 10000);
+            const auto labels = page->findChildren<QLabel *>();
+            QVERIFY(std::any_of(labels.begin(), labels.end(), [](const QLabel *label) {
+                return label->text() == "Test Track · Test Artist · Test Album";
+            }));
+            tabs->tabCloseRequested(tabs->currentIndex());
+        }
         if (const auto video = qEnvironmentVariable("CHANDA_CHECK_MEDIA_VIDEO"); !video.isEmpty())
             verify(video, "hasVideo");
     }

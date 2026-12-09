@@ -3,8 +3,9 @@
 #include <QStringList>
 
 class QWidget;
+class MediaPage;
 
 namespace MediaRuntime {
 const QStringList &extensions();
-QWidget *open(const QString &path, QWidget *parent, QString &error);
+MediaPage *open(QWidget *parent, QString &error);
 }

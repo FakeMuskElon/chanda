@@ -292,7 +292,7 @@ void WebRuntime::cancel() {
     installation->update(State::Missing, {});
 }
 
-QWidget *WebRuntime::createPage(const QUrl &initial, QWidget *parent, WebPlugin::SourceAction openCodex) {
+QWidget *WebRuntime::createPage(const QUrl &initial, QWidget *parent, WebDownloads *downloads, WebPlugin::SourceAction openCodex) {
     auto &setup = *installation;
     if (setup.state != State::Ready)
         return nullptr;
@@ -340,7 +340,7 @@ QWidget *WebRuntime::createPage(const QUrl &initial, QWidget *parent, WebPlugin:
 #endif
     }
     if (auto *browser = qobject_cast<WebPlugin *>(setup.plugin.instance()))
-        return browser->createPage(initial, parent, std::move(openCodex));
+        return browser->createPage(initial, parent, downloads, std::move(openCodex));
     setup.update(State::Failed, "Не удалось запустить браузер. " + setup.plugin.errorString());
     return nullptr;
 }

@@ -13,9 +13,11 @@
 #include "portable.hpp"
 #ifdef CHANDA_MEDIA_PLAYER
 #include "media_runtime.hpp"
+#include "media_plugin.hpp"
 #endif
 #ifdef CHANDA_WEB_BROWSER
 #include "web_runtime.hpp"
+#include "downloads_tab.hpp"
 #endif
 
 #include <QApplication>
@@ -25,7 +27,6 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
-#include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QGroupBox>
@@ -231,6 +232,24 @@ Window::Window(const QString &initial)
     connect(codexHistoryButton, &QToolButton::clicked, this, &Window::showCodexHistory);
 #ifdef CHANDA_WEB_BROWSER
     webRuntime = new WebRuntime(this);
+    downloads = new DownloadsTab(settings, this);
+    downloads->hide();
+    connect(downloads, &DownloadsTab::openRequested, this, [this] {
+        if (webTabs.contains(tabs->currentWidget()))
+            sourceOrigins.insert(downloads, tabs->currentWidget());
+        if (tabs->indexOf(downloads) < 0)
+            tabs->addTab(downloads, "Загрузки");
+        tabs->setCurrentWidget(downloads);
+    });
+    connect(downloads, &DownloadsTab::notice, this, &Window::status);
+    connect(downloads, &DownloadsTab::revealRequested, this, [this](const QString &path) {
+        const QFileInfo file(path);
+        if (!file.isFile()) {
+            status("Файл больше не находится по этому пути: " + QDir::toNativeSeparators(path));
+            return;
+        }
+        sourceOrigins.insert(addBrowser(file.absolutePath(), {}, file.absoluteFilePath()), downloads);
+    });
     webButton = new QToolButton(side);
     webButton->setObjectName("quickWeb");
     webButton->setText("Веб");
@@ -250,14 +269,18 @@ Window::Window(const QString &initial)
     mediaButton = new QToolButton(side);
     mediaButton->setObjectName("quickPlayer");
     mediaButton->setText("Плеер");
-    mediaButton->setToolTip("Открыть аудио или видео");
+    mediaButton->setToolTip("Открыть плеер и плей-лист");
     extensions->addWidget(mediaButton, 0, Qt::AlignLeft);
-    connect(mediaButton, &QToolButton::clicked, this, &Window::chooseMedia);
+    connect(mediaButton, &QToolButton::clicked, this, [this] {
+        openMedia({}, qobject_cast<Browser *>(tabs->currentWidget()));
+    });
     connect(mediaPackage, &ExtensionPackage::changed, this, [this] {
-        if (mediaPackage->ready() && !pendingMedia.isEmpty()) {
-            const auto file = std::exchange(pendingMedia, {});
-            openMedia(file, std::exchange(pendingMediaOrigin, {}).data());
-        }
+        if (mediaPackage->ready()) {
+            const auto waiting = std::exchange(pendingMedia, {});
+            for (const auto &[path, origin] : waiting)
+                openMedia(path, origin);
+        } else if (!mediaPackage->busy())
+            pendingMedia.clear();
     });
 #endif
     auto *pinButton = new QToolButton(side);
@@ -564,6 +587,7 @@ void Window::setExtensionEnabled(Extension extension, bool enabled) {
         } else {
             pendingWeb.clear();
             webRuntime->cancel();
+            closeTab(tabs->indexOf(downloads));
             for (auto *page : webTabs.keys()) {
                 const auto index = tabs->indexOf(page);
                 if (auto *source = webTabs.take(page).data(); source && index >= 0) {
@@ -588,10 +612,9 @@ void Window::setExtensionEnabled(Extension extension, bool enabled) {
 #endif
         } else {
             pendingMedia.clear();
-            pendingMediaOrigin = nullptr;
             mediaPackage->cancel();
-            for (auto *page : mediaOrigins.keys())
-                closeTab(tabs->indexOf(page));
+            if (mediaPage)
+                closeTab(tabs->indexOf(mediaPage));
         }
 #endif
         break;
@@ -637,7 +660,7 @@ void Window::openWebPage(const QUrl &url, Browser *origin) {
     webRuntime->start();
     if (origin && tabs->indexOf(origin) < 0)
         return;
-    auto *page = webRuntime->createPage(url, tabs, [this](QWidget *web, CodexSource source) {
+    auto *page = webRuntime->createPage(url, tabs, downloads, [this](QWidget *web, CodexSource source) {
         const auto browser = webTabs.value(web);
         openSourceCodex(web, std::move(source), browser ? browser->folder() : QDir::homePath());
     });
@@ -700,27 +723,35 @@ bool Window::openWebAddress(const QString &address, Browser *origin) {
 bool Window::openMedia(const QString &path, Browser *origin) {
 #ifdef CHANDA_MEDIA_PLAYER
     const QFileInfo file(path);
-    if (!extensionEnabled(Extension::Player) || !file.isFile() || !MediaRuntime::extensions().contains(file.suffix().toLower()))
+    if (!extensionEnabled(Extension::Player) ||
+        (!path.isEmpty() && (!file.isFile() || !MediaRuntime::extensions().contains(file.suffix().toLower()))))
         return false;
 #ifdef Q_OS_WIN
     if (!mediaPackage->ready()) {
-        pendingMedia = file.absoluteFilePath();
-        pendingMediaOrigin = origin;
+        pendingMedia.append({path.isEmpty() ? QString{} : file.absoluteFilePath(), origin});
         mediaPackage->start();
         status(mediaPackage->message());
         return true;
     }
 #endif
-    QString error;
-    auto *page = MediaRuntime::open(file.absoluteFilePath(), tabs, error);
-    if (!page) {
-        status(error);
-        return true;
+    if (!mediaPage) {
+        QString error;
+        mediaPage = MediaRuntime::open(tabs, error);
+        if (!mediaPage) {
+            status(error);
+            return true;
+        }
+        sourceOrigins.insert(mediaPage, origin);
+        tabs->setCurrentIndex(tabs->addTab(mediaPage, "Плеер"));
+    } else if (path.isEmpty()) {
+        if (origin)
+            sourceOrigins.insert(mediaPage, origin);
+        tabs->setCurrentWidget(mediaPage);
+    } else {
+        status("Добавлено в плей-лист: " + file.fileName());
     }
-    mediaOrigins.insert(page, origin);
-    const auto index = tabs->addTab(page, tabLabel(file.fileName()));
-    tabs->setTabToolTip(index, QDir::toNativeSeparators(file.absoluteFilePath()));
-    tabs->setCurrentIndex(index);
+    if (!path.isEmpty())
+        mediaPage->enqueue(file.absoluteFilePath());
     return true;
 #else
     Q_UNUSED(path);
@@ -755,19 +786,6 @@ bool Window::openPdf(const QString &path, Browser *origin, int page) {
     Q_UNUSED(origin);
     Q_UNUSED(page);
     return false;
-#endif
-}
-
-void Window::chooseMedia() {
-#ifdef CHANDA_MEDIA_PLAYER
-    auto *origin = qobject_cast<Browser *>(tabs->currentWidget());
-    QStringList filters;
-    for (const auto &suffix : MediaRuntime::extensions())
-        filters.append("*." + suffix);
-    const auto file = QFileDialog::getOpenFileName(this, "Открыть аудио или видео",
-        origin ? origin->folder() : QDir::homePath(), "Аудио и видео (" + filters.join(' ') + ')');
-    if (!file.isEmpty() && !openMedia(file, origin))
-        status("Этот формат плеер не открывает.");
 #endif
 }
 
@@ -871,8 +889,8 @@ void Window::updateFavorites() {
     favorites->setFixedHeight(qBound(0, favorites->count() * 29, 145));
 }
 
-Browser *Window::addBrowser(const QString &path, const QJsonObject &state) {
-    auto *browser = new Browser(this, path, state);
+Browser *Window::addBrowser(const QString &path, const QJsonObject &state, const QString &selection) {
+    auto *browser = new Browser(this, path, state, selection);
     connect(browser, &Browser::titleChanged, this,
         [this, browser](const QString &title) {
             tabs->setTabText(tabs->indexOf(browser), title);
@@ -1035,22 +1053,30 @@ void Window::closeTab(int index) {
         if (!editor->confirmClose())
             return;
     }
-    if (editor || mediaOrigins.contains(page) || pdfOrigins.contains(page) || sourceOrigins.contains(page)) {
-        const auto browser = editor ? editorOrigins.take(editor) : pdfOrigins.contains(page) ? pdfOrigins.take(page) : mediaOrigins.take(page);
+    if (editor || pdfOrigins.contains(page) || sourceOrigins.contains(page)) {
+        const auto browser = editor ? editorOrigins.take(editor) : pdfOrigins.take(page);
         const auto source = sourceOrigins.take(page);
         QWidget *next = active != page ? active : source ? source.data() : browser.data();
 #ifdef CHANDA_WEB_BROWSER
-        if (browser && next == browser.data() && tabs->indexOf(next) < 0)
-            next = webTabs.key(browser, nullptr);
+        if (auto *folder = qobject_cast<Browser *>(next); folder && tabs->indexOf(next) < 0)
+            next = webTabs.key(folder, nullptr);
 #endif
         if (next && tabs->indexOf(next) >= 0)
             tabs->setCurrentWidget(next);
     }
 #ifdef CHANDA_WEB_BROWSER
-    webTabs.remove(page);
+    if (auto *origin = webTabs.take(page).data())
+        sourceOrigins.remove(origin);
 #endif
     tabs->removeTab(tabs->indexOf(page));
-    page->deleteLater();
+#ifdef CHANDA_MEDIA_PLAYER
+    if (mediaPage == page)
+        mediaPage = nullptr;
+#endif
+#ifdef CHANDA_WEB_BROWSER
+    if (page != downloads)
+#endif
+        page->deleteLater();
     if (!tabs->count())
         addBrowser(QDir::homePath());
 }

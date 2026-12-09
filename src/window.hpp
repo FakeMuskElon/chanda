@@ -19,6 +19,8 @@ class Codex;
 class AssistantDialog;
 class ExtensionPackage;
 class PerformanceWidget;
+class MediaPage;
+class DownloadsTab;
 class TextEditor;
 #ifdef CHANDA_WEB_BROWSER
 class WebRuntime;
@@ -42,7 +44,7 @@ protected:
     void closeEvent(QCloseEvent *event) override;
 
 private:
-    Browser *addBrowser(const QString &path, const QJsonObject &state = {});
+    Browser *addBrowser(const QString &path, const QJsonObject &state = {}, const QString &selection = {});
     Codex *addCodex(const QString &path, const QJsonObject &state = {}, CodexSource source = {});
     TextEditor *addEditor(const QString &path, bool restoring, Browser *origin = nullptr);
     void updateFavorites();
@@ -57,7 +59,6 @@ private:
     void refreshSourceActions();
     void openSourceCodex(QWidget *origin, CodexSource source, const QString &directory);
     bool ensureCodex();
-    void chooseMedia();
 #ifdef CHANDA_WEB_BROWSER
     void openWeb();
     void openWebPage(const QUrl &url, Browser *origin = nullptr);
@@ -81,13 +82,15 @@ private:
     ExtensionPackage *codexPackage = nullptr;
     ExtensionPackage *mediaPackage = nullptr;
     QToolButton *mediaButton = nullptr;
-    QHash<QWidget *, QPointer<Browser>> mediaOrigins;
+#ifdef CHANDA_MEDIA_PLAYER
+    MediaPage *mediaPage = nullptr;
+    QList<QPair<QString, QPointer<Browser>>> pendingMedia;
+#endif
     QHash<QWidget *, QPointer<Browser>> pdfOrigins;
     QHash<QWidget *, QPointer<QWidget>> sourceOrigins;
-    QString pendingMedia;
-    QPointer<Browser> pendingMediaOrigin;
 #ifdef CHANDA_WEB_BROWSER
     WebRuntime *webRuntime = nullptr;
+    DownloadsTab *downloads = nullptr;
     QToolButton *webButton = nullptr;
     QHash<QWidget *, QPointer<Browser>> webTabs;
     QList<QPair<QPointer<Browser>, QUrl>> pendingWeb;

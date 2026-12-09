@@ -20,7 +20,7 @@ const QStringList &extensions() {
     return names;
 }
 
-QWidget *open(const QString &path, QWidget *parent, QString &error) {
+MediaPage *open(QWidget *parent, QString &error) {
     static auto *loader = new QPluginLoader(qApp);
     if (!loader->isLoaded()) {
         const QDir application(QCoreApplication::applicationDirPath());
@@ -61,7 +61,7 @@ QWidget *open(const QString &path, QWidget *parent, QString &error) {
         }
         loader->setFileName(wrapper);
         if (auto *plugin = qobject_cast<MediaPlugin *>(loader->instance()))
-            return plugin->createPage(path, parent);
+            return plugin->createPage(parent, extensions());
 #elif defined(Q_OS_MACOS)
         loader->setFileName(application.filePath("../PlugIns/chanda_media.so"));
 #else
@@ -69,7 +69,7 @@ QWidget *open(const QString &path, QWidget *parent, QString &error) {
 #endif
     }
     if (auto *plugin = qobject_cast<MediaPlugin *>(loader->instance()))
-        return plugin->createPage(path, parent);
+        return plugin->createPage(parent, extensions());
     error = "Не удалось открыть плеер. " + loader->errorString();
     return nullptr;
 }
