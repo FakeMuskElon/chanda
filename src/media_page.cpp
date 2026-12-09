@@ -2,6 +2,7 @@
 
 #include <QAudioOutput>
 #include <QDir>
+#include <QDropEvent>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
@@ -10,6 +11,7 @@
 #include <QListWidget>
 #include <QMediaMetaData>
 #include <QMediaPlayer>
+#include <QMimeData>
 #include <QShortcut>
 #include <QSlider>
 #include <QStyle>
@@ -39,9 +41,32 @@ QImage readFolderArt(const QFileInfo &file) {
     return {};
 }
 
+class TrackList final : public QListWidget {
+public:
+    using QListWidget::QListWidget;
+protected:
+    Qt::DropActions supportedDropActions() const override { return Qt::CopyAction; }
+    QStringList mimeTypes() const override { return {"text/uri-list"}; }
+    QMimeData *mimeData(const QList<QListWidgetItem *> &items) const override {
+        QList<QUrl> urls;
+        for (auto *item : items)
+            urls.append(QUrl::fromLocalFile(item->data(Qt::UserRole).toString()));
+        auto *mime = new QMimeData;
+        mime->setUrls(urls);
+        return mime;
+    }
+};
+
+void setActionIcon(QToolButton *button, QStyle::StandardPixmap icon, const QString &label) {
+    button->setIcon(button->style()->standardIcon(icon));
+    button->setAccessibleName(label);
+    button->setToolTip(label);
+}
+
 class PlaylistPage final : public MediaPage {
 public:
-    PlaylistPage(QWidget *pageParent, const QStringList &extensions) : MediaPage(pageParent) {
+    PlaylistPage(QWidget *pageParent, const QStringList &extensions) : MediaPage(pageParent), formats(extensions) {
+        setAcceptDrops(true);
         setObjectName("mediaPage");
         auto *layout = new QVBoxLayout(this);
         auto *video = new QVideoWidget(this);
@@ -58,16 +83,18 @@ public:
         track->setAlignment(Qt::AlignCenter);
         track->setWordWrap(true);
         layout->addWidget(track);
-        queue = new QListWidget(this);
+        queue = new TrackList(this);
+        queue->setDragDropMode(QAbstractItemView::DragOnly);
+        queue->setDefaultDropAction(Qt::CopyAction);
         queue->setObjectName("mediaPlaylist");
         queue->setAccessibleName("Плей-лист");
         layout->addWidget(queue, 1);
         auto *actions = new QHBoxLayout;
         auto *add = new QToolButton(this);
-        add->setText("Добавить файлы…");
+        setActionIcon(add, QStyle::SP_DialogOpenButton, "Добавить файлы…");
         auto *remove = new QToolButton(this);
         remove->setObjectName("removeTrack");
-        remove->setText("Убрать из плей-листа");
+        setActionIcon(remove, QStyle::SP_DialogCloseButton, "Убрать из плей-листа");
         remove->setEnabled(false);
         actions->addWidget(add);
         actions->addWidget(remove);
@@ -96,7 +123,7 @@ public:
 
         auto *controls = new QHBoxLayout;
         play = new QToolButton(this);
-        play->setText("Пуск");
+        setActionIcon(play, QStyle::SP_MediaPlay, "Воспроизвести");
         play->setEnabled(false);
         auto *seek = new QSlider(Qt::Horizontal, this);
         seek->setAccessibleName("Позиция воспроизведения");
@@ -112,7 +139,10 @@ public:
         controls->addWidget(play);
         controls->addWidget(seek, 1);
         controls->addWidget(time);
-        controls->addWidget(new QLabel("Громкость", this));
+        auto *speaker = new QLabel(this);
+        speaker->setPixmap(style()->standardIcon(QStyle::SP_MediaVolume).pixmap(18, 18));
+        speaker->setToolTip("Громкость");
+        controls->addWidget(speaker);
         controls->addWidget(volume);
         layout->addLayout(controls);
 
@@ -140,7 +170,10 @@ public:
                 player->play();
         });
         connect(player, &QMediaPlayer::playbackStateChanged, play, [this](QMediaPlayer::PlaybackState state) {
-            play->setText(state == QMediaPlayer::PlayingState ? "Пауза" : "Пуск");
+            if (state == QMediaPlayer::PlayingState)
+                setActionIcon(play, QStyle::SP_MediaPause, "Пауза");
+            else
+                setActionIcon(play, QStyle::SP_MediaPlay, "Воспроизвести");
         });
         const auto refresh = [this, seek, time] {
             const auto duration = player->duration();
@@ -170,7 +203,34 @@ public:
             loadTrack(item, true);
     }
 
+protected:
+    void dragEnterEvent(QDragEnterEvent *event) override {
+        if (event->possibleActions().testFlag(Qt::CopyAction) && !droppedTracks(event->mimeData()).isEmpty()) {
+            event->setDropAction(Qt::CopyAction);
+            event->accept();
+        }
+    }
+    void dropEvent(QDropEvent *event) override {
+        const auto files = droppedTracks(event->mimeData());
+        if (files.isEmpty() || !event->possibleActions().testFlag(Qt::CopyAction))
+            return;
+        for (const auto &file : files)
+            enqueue(file);
+        event->setDropAction(Qt::CopyAction);
+        event->accept();
+    }
+
 private:
+    QStringList droppedTracks(const QMimeData *mime) const {
+        QStringList paths;
+        for (const auto &url : mime->urls()) {
+            const QFileInfo file(url.toLocalFile());
+            if (url.isLocalFile() && formats.contains(file.suffix().toLower()) && file.isFile())
+                paths.append(file.absoluteFilePath());
+        }
+        return paths;
+    }
+    QStringList formats;
     void removeSelected() {
         const int row = queue->currentRow();
         if (row < 0)

@@ -112,6 +112,30 @@ public:
     QList<Files::Entry> rows;
     QIcon file, folder, archive;
     bool withLocation = false;
+    bool localFiles = true;
+
+    Qt::ItemFlags flags(const QModelIndex &index) const override {
+        auto flags = QAbstractTableModel::flags(index);
+        if (localFiles && index.isValid())
+            flags |= Qt::ItemIsDragEnabled;
+        return flags;
+    }
+    QStringList mimeTypes() const override { return {"text/uri-list"}; }
+    QMimeData *mimeData(const QModelIndexList &indexes) const override {
+        if (!localFiles)
+            return nullptr;
+        QList<QUrl> urls;
+        QSet<int> seen;
+        for (const auto &index : indexes) {
+            if (index.isValid() && !seen.contains(index.row())) {
+                seen.insert(index.row());
+                urls.append(QUrl::fromLocalFile(rows.at(index.row()).path));
+            }
+        }
+        auto *mime = new QMimeData;
+        mime->setUrls(urls);
+        return mime;
+    }
 
     int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : rows.size(); }
     int columnCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : 4; }
@@ -246,7 +270,8 @@ Browser::Browser(Window *owner, const QString &path, const QJsonObject &saved, c
     view->setShowGrid(false);
     view->setAcceptDrops(true);
     view->viewport()->setAcceptDrops(true);
-    view->setDragDropMode(QAbstractItemView::DropOnly);
+    view->setDragDropMode(QAbstractItemView::DragDrop);
+    view->setDefaultDropAction(Qt::CopyAction);
     view->setContextMenuPolicy(Qt::CustomContextMenu);
     view->verticalHeader()->hide();
     view->verticalHeader()->setDefaultSectionSize(29);
@@ -527,6 +552,7 @@ void Browser::navigate(const Files::Location &next, QString select, bool reset) 
     back->setEnabled(position > 0);
     forward->setEnabled(position + 1 < history.size());
     view->dropEnabled = !target.archive;
+    model->localFiles = !target.archive;
     const auto watched = watcher->directories() + watcher->files();
     if (!watched.isEmpty())
         watcher->removePaths(watched);
@@ -902,6 +928,15 @@ void Browser::contextMenu(const QPoint &point) {
     if (!items.isEmpty())
         menu.addAction(items.size() == 1 ? "Копировать путь" : "Копировать пути", this, &Browser::copyPaths);
     if (!location.archive) {
+        QStringList media;
+        for (const auto &entry : items)
+            if (!entry.directory && window->canPlayMedia(entry.path))
+                media.append(entry.path);
+        if (!media.isEmpty())
+            menu.addAction("Добавить в плей-лист", this, [this, media] {
+                for (const auto &path : media)
+                    window->openMedia(path, this);
+            });
         if (items.isEmpty()) {
             menu.addAction("Новый файл…", this, [this] { create(false); });
             menu.addAction("Новая папка…", this, [this] { create(true); });

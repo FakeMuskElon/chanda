@@ -67,6 +67,30 @@ QByteArray get(const QString &path) {
     return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
 }
 
+bool triggerContextAction(QWidget *widget, const QPoint &point, const QString &label) {
+    bool triggered = false;
+    QTimer choose;
+    choose.setSingleShot(true);
+    QObject::connect(&choose, &QTimer::timeout, widget, [&] {
+        for (auto *top : QApplication::topLevelWidgets()) {
+            auto *menu = qobject_cast<QMenu *>(top);
+            if (!menu || !menu->isVisible())
+                continue;
+            for (auto *action : menu->actions()) {
+                if (action->text() == label) {
+                    action->trigger();
+                    triggered = true;
+                    break;
+                }
+            }
+            menu->close();
+        }
+    });
+    choose.start(0);
+    widget->customContextMenuRequested(point);
+    return triggered;
+}
+
 int mockServer() {
     const auto emitPacket = [](const QJsonObject &obj) {
         std::cout << QJsonDocument(obj).toJson(QJsonDocument::Compact).constData() << std::endl;
@@ -624,45 +648,43 @@ private slots:
         QTRY_VERIFY(preview->document()->begin().text().startsWith("#include"));
         QTRY_VERIFY(!preview->document()->begin().layout()->formats().isEmpty());
 
-        const auto requestPath = [](QWidget *widget, const QPoint &point, const QString &label) {
-            bool triggered = false;
-            QTimer choose;
-            choose.setSingleShot(true);
-            QObject::connect(&choose, &QTimer::timeout, widget, [&] {
-                for (auto *top : QApplication::topLevelWidgets()) {
-                    auto *menu = qobject_cast<QMenu *>(top);
-                    if (!menu || !menu->isVisible())
-                        continue;
-                    for (auto *action : menu->actions()) {
-                        if (action->text() == label) {
-                            action->trigger();
-                            triggered = true;
-                            break;
-                        }
-                    }
-                    menu->close();
-                }
-            });
-            choose.start(0);
-            widget->customContextMenuRequested(point);
-            return triggered;
-        };
         const auto position = view->visualRect(index).center();
-        QVERIFY(requestPath(view, position, "Копировать путь"));
+        QVERIFY(triggerContextAction(view, position, "Копировать путь"));
         QCOMPARE(QApplication::clipboard()->text(), QDir::toNativeSeparators(path));
         view->selectionModel()->select(view->model()->index(1 - cppRow, 0),
                                        QItemSelectionModel::Select | QItemSelectionModel::Rows);
-        QVERIFY(requestPath(view, position, "Копировать пути"));
+        QVERIFY(triggerContextAction(view, position, "Копировать пути"));
         auto copied = QApplication::clipboard()->text().split('\n');
         copied.sort();
         auto expected = QStringList{QDir::toNativeSeparators(path), QDir::toNativeSeparators(other)};
         expected.sort();
         QCOMPARE(copied, expected);
 
+        QVERIFY(view->dragEnabled());
+        std::unique_ptr<QMimeData> dragged(view->model()->mimeData(view->selectionModel()->selectedIndexes()));
+        QVERIFY(dragged);
+        QStringList draggedPaths;
+        for (const auto &url : dragged->urls())
+            draggedPaths.append(QDir::toNativeSeparators(url.toLocalFile()));
+        draggedPaths.sort();
+        QCOMPARE(draggedPaths, expected);
+        QTemporaryDir destination;
+        QVERIFY(destination.isValid());
+        Browser receiver(&window, destination.path());
+        auto *target = receiver.findChild<QTableView *>("fileList")->viewport();
+        QDragEnterEvent enter(QPoint(2, 2), Qt::CopyAction, dragged.get(), Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(target, &enter);
+        QVERIFY(enter.isAccepted());
+        QDropEvent drop(QPointF(2, 2), Qt::CopyAction, dragged.get(), Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(target, &drop);
+        QVERIFY(drop.isAccepted());
+        QTRY_COMPARE(get(destination.filePath("headers.cpp")), get(path));
+        QTRY_COMPARE(get(destination.filePath("plain.txt")), get(other));
+
         window.openTextFile(path);
         auto *edit = tabs->currentWidget()->findChild<QPlainTextEdit *>("editorText");
         QVERIFY(edit);
-        QVERIFY(requestPath(edit, QPoint(10, 10), "Копировать путь"));
+        QVERIFY(triggerContextAction(edit, QPoint(10, 10), "Копировать путь"));
         QCOMPARE(QApplication::clipboard()->text(), QDir::toNativeSeparators(path));
     }
 
@@ -1666,6 +1688,29 @@ frames = [
         QCOMPARE(playlist->count(), 0);
         QVERIFY(backend->property("source").toUrl().isEmpty());
         QVERIFY(QFileInfo::exists(audio) && QFileInfo::exists(other));
+        QVERIFY(!remove->icon().isNull() && !remove->toolTip().isEmpty());
+        tabs->setCurrentWidget(origin);
+        fileList->clearSelection();
+        QModelIndexList tracks;
+        for (const auto &file : {audio, other}) {
+            const auto matches = fileList->model()->match(fileList->model()->index(0, 0), Qt::DisplayRole,
+                QFileInfo(file).fileName(), 1, Qt::MatchExactly);
+            QVERIFY(!matches.isEmpty());
+            tracks.append(matches.first());
+            fileList->selectionModel()->select(matches.first(), QItemSelectionModel::Select | QItemSelectionModel::Rows);
+        }
+        QVERIFY(triggerContextAction(fileList, fileList->visualRect(tracks.first()).center(), "Добавить в плей-лист"));
+        QCOMPARE(playlist->count(), 2);
+        QCOMPARE(tabs->currentWidget(), origin);
+        button->click();
+        std::unique_ptr<QMimeData> dragged(fileList->model()->mimeData(tracks));
+        QDragEnterEvent enter(QPoint(2, 2), Qt::CopyAction, dragged.get(), Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(playlist->viewport(), &enter);
+        QVERIFY(enter.isAccepted());
+        QDropEvent drop(QPointF(2, 2), Qt::CopyAction, dragged.get(), Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(playlist->viewport(), &drop);
+        QVERIFY(drop.isAccepted());
+        QCOMPARE(playlist->count(), 4);
         tabs->tabCloseRequested(tabs->currentIndex());
         QCOMPARE(tabs->currentWidget(), origin);
         const auto verify = [&](const QString &file, const char *property) {

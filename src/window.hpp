@@ -38,6 +38,7 @@ public:
     void openTextFile(const QString &path, Browser *origin = nullptr);
     bool openWebAddress(const QString &address, Browser *origin);
     bool openMedia(const QString &path, Browser *origin = nullptr);
+    bool canPlayMedia(const QString &path) const;
     bool openPdf(const QString &path, Browser *origin = nullptr, int page = 0);
 
 protected:

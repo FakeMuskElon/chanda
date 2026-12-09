@@ -45,6 +45,7 @@
 #include <QSplitter>
 #include <QStatusBar>
 #include <QTabWidget>
+#include <QTabBar>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -332,6 +333,8 @@ Window::Window(const QString &initial)
     tabs->setObjectName("mainTabs");
     tabs->setTabsClosable(true);
     tabs->setMovable(true);
+    tabs->tabBar()->setAcceptDrops(true);
+    tabs->tabBar()->setChangeCurrentOnDrag(true);
     tabs->setDocumentMode(true);
     navigationToggle = new QToolButton(tabs);
     navigationToggle->setObjectName("navigationToggle");
@@ -720,11 +723,20 @@ bool Window::openWebAddress(const QString &address, Browser *origin) {
     return true;
 }
 
+bool Window::canPlayMedia(const QString &path) const {
+#ifdef CHANDA_MEDIA_PLAYER
+    return extensionEnabled(Extension::Player) && MediaRuntime::extensions().contains(QFileInfo(path).suffix().toLower());
+#else
+    Q_UNUSED(path);
+    return false;
+#endif
+}
+
 bool Window::openMedia(const QString &path, Browser *origin) {
 #ifdef CHANDA_MEDIA_PLAYER
     const QFileInfo file(path);
     if (!extensionEnabled(Extension::Player) ||
-        (!path.isEmpty() && (!file.isFile() || !MediaRuntime::extensions().contains(file.suffix().toLower()))))
+        (!path.isEmpty() && (!file.isFile() || !canPlayMedia(path))))
         return false;
 #ifdef Q_OS_WIN
     if (!mediaPackage->ready()) {

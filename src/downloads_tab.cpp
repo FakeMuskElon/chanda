@@ -6,6 +6,8 @@
 #include <QHeaderView>
 #include <QHBoxLayout>
 #include <QLocale>
+#include <QMimeData>
+#include <QUrl>
 #include <QPushButton>
 #include <QSettings>
 #include <QTreeWidget>
@@ -14,12 +16,34 @@
 
 namespace {
 enum Role { Path = Qt::UserRole, Saved, TransferId };
+class DownloadList final : public QTreeWidget {
+public:
+    using QTreeWidget::QTreeWidget;
+protected:
+    Qt::DropActions supportedDropActions() const override { return Qt::CopyAction; }
+    QStringList mimeTypes() const override { return {"text/uri-list"}; }
+    QMimeData *mimeData(const QList<QTreeWidgetItem *> &items) const override {
+        QList<QUrl> urls;
+        for (const auto *item : items) {
+            const auto path = item->data(0, Path).toString();
+            if (item->data(0, Saved).toBool() && QFileInfo(path).isFile())
+                urls.append(QUrl::fromLocalFile(path));
+        }
+        if (urls.isEmpty())
+            return nullptr;
+        auto *mime = new QMimeData;
+        mime->setUrls(urls);
+        return mime;
+    }
+};
 }
 
 DownloadsTab::DownloadsTab(QSettings &prefs, QWidget *parent) : WebDownloads(parent), settings(prefs) {
     setObjectName("downloadsTab");
     auto *layout = new QVBoxLayout(this);
-    list = new QTreeWidget(this);
+    list = new DownloadList(this);
+    list->setDragDropMode(QAbstractItemView::DragOnly);
+    list->setSelectionMode(QAbstractItemView::ExtendedSelection);
     list->setRootIsDecorated(false);
     list->setHeaderLabels({"Файл", "Папка сохранения", "Состояние"});
     list->header()->setStretchLastSection(false);
