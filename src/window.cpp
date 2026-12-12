@@ -1024,6 +1024,8 @@ void Window::openCodex(const QString &path, const QString &thread) {
             tabs->setCurrentIndex(i);
             if (thread.isEmpty())
                 chat->showHistory();
+            else
+                chat->scrollToLastMessage();
             return;
         }
     }

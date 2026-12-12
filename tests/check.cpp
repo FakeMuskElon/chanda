@@ -140,8 +140,11 @@ int mockServer() {
         }
         if (method == "thread/turns/list") {
             const bool first = !packet["params"].toObject().contains("cursor");
+            auto message = first ? QStringLiteral("Начало") : QStringLiteral("Конец");
+            if (params["threadId"] == "long-history")
+                message.prepend(QStringLiteral("Строка длинного ответа\n").repeated(150));
             const auto item = QJsonObject{{"type", "agentMessage"}, {"id", first ? "start-id" : "a"},
-                                          {"text", first ? "Начало" : "Конец"}};
+                                          {"text", message}};
             result["data"] = QJsonArray{QJsonObject{{"items", QJsonArray{item}}}};
             if (first)
                 result["nextCursor"] = "page-2";
@@ -286,6 +289,47 @@ private slots:
         QVERIFY(!restored.findChild<QWidget *>("codexFileTree")->isVisibleTo(&restored));
         restored.findChild<QToolButton *>("codexTreeToggle")->click();
         QVERIFY(restored.findChild<QWidget *>("codexFileTree")->isVisibleTo(&restored));
+    }
+
+    void codexOpensAtLastMessage_data() {
+        QTest::addColumn<bool>("scrollUp");
+        QTest::newRow("follow last page") << false;
+        QTest::newRow("read first page") << true;
+    }
+    void codexOpensAtLastMessage() {
+        QFETCH(bool, scrollUp);
+        QTabWidget tabs;
+        tabs.resize(1140, 620);
+        tabs.addTab(new QWidget(&tabs), "Файлы");
+        QJsonArray messages;
+        for (int i = 0; i < 80; ++i)
+            messages.append(QJsonObject{{"role", "Кодекс"}, {"text", QStringLiteral("Сохранённый длинный ответ ").repeated(16)}});
+        auto *chat = new Codex(tmp.path(), {{"thread", "long-history"}, {"messages", messages}}, &tabs);
+        tabs.addTab(chat, "Codex");
+        auto *log = chat->findChild<QTextBrowser *>("codexTranscript");
+        QVERIFY(log);
+        auto *scroll = log->verticalScrollBar();
+        tabs.show();
+        tabs.setCurrentWidget(chat);
+        QTRY_VERIFY(log->isVisible() && scroll->maximum() > 0);
+        QTRY_COMPARE(scroll->value(), scroll->maximum());
+
+        qputenv("LISTVA_CODEX_EXE", QApplication::applicationFilePath().toUtf8());
+        const auto reset = qScopeGuard([] { qunsetenv("LISTVA_CODEX_EXE"); });
+        if (scrollUp)
+            connect(chat, &Codex::stateChanged, chat, [=] {
+                if (chat->readingHistory() && log->toPlainText().endsWith("Начало"))
+                    scroll->setValue(50);
+            });
+        chat->activate();
+        QTRY_VERIFY(log->toPlainText().endsWith("Конец") && !chat->readingHistory());
+        QCOMPARE(scroll->value(), scrollUp ? 50 : scroll->maximum());
+        scroll->setValue(scroll->maximum() / 3);
+        const int position = scroll->value();
+        tabs.setCurrentIndex(0);
+        tabs.setCurrentWidget(chat);
+        QCoreApplication::processEvents();
+        QCOMPARE(scroll->value(), position);
     }
 
     void codexPinnedReplies() {

@@ -40,6 +40,7 @@ public:
     bool readingHistory() const { return reading; }
     QJsonObject state() const;
     void activate();
+    void scrollToLastMessage();
     void showHistory(bool allFolders = false);
     bool loadConversation(const QString &id);
     void applyConversationName(const QString &id, const QString &name);
@@ -56,6 +57,7 @@ signals:
     void titleChanged(const QString &title);
 
 protected:
+    void showEvent(QShowEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
@@ -102,6 +104,7 @@ private:
     int nextId = 0;
     bool ready = false, running = false, authorized = false, resumed = false, started = false;
     bool stopping = false, reading = false, renaming = false, contextMismatch = false;
+    bool firstShow = true;
     QSet<QString> historyCursors;
 #ifdef Q_OS_WIN
     void *jobHandle = nullptr;

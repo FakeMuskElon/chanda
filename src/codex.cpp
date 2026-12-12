@@ -663,9 +663,23 @@ bool Codex::eventFilter(QObject *watched, QEvent *event) {
     return true;
 }
 
+void Codex::showEvent(QShowEvent *event) {
+    QWidget::showEvent(event);
+    if (mode == Mode::Chat && firstShow) {
+        firstShow = false;
+        scrollToLastMessage();
+    }
+}
+
 void Codex::activate() {
     if (!started)
         start();
+}
+
+void Codex::scrollToLastMessage() {
+    chat->moveCursor(QTextCursor::End);
+    auto *scroll = chat->verticalScrollBar();
+    scroll->setValue(scroll->maximum());
 }
 
 void Codex::start() {
@@ -1628,7 +1642,10 @@ void Codex::render() {
         put("Кодекс", currentText, transcript.size());
     chat->setExtraSelections({});
     chat->setHtml(html);
-    scroll->setValue(bottom ? scroll->maximum() : position);
+    if (bottom && mode == Mode::Chat)
+        scrollToLastMessage();
+    else
+        scroll->setValue(bottom ? scroll->maximum() : position);
     emit stateChanged();
 }
 
