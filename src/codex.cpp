@@ -1,4 +1,5 @@
 #include "codex.hpp"
+#include "codex_pins.hpp"
 #include "extension_package.hpp"
 #include "portable.hpp"
 
@@ -8,6 +9,7 @@
 #include <QImageReader>
 #include <QInputDialog>
 #include <QMimeData>
+#include <QMenu>
 #include <QPixmap>
 #include <QTemporaryDir>
 #include <QToolButton>
@@ -29,6 +31,7 @@
 #include <QScrollBar>
 #include <QSettings>
 #include <QSplitter>
+#include <QStackedWidget>
 #include <QStandardPaths>
 #include <QSysInfo>
 #include <QTextBlock>
@@ -112,6 +115,16 @@ constexpr int maxAttachments = 6;
 constexpr qsizetype maxAttachmentBytes = 12 * 1024 * 1024;
 constexpr int maxImageEdge = 3840;
 const QString sourceMarker = "[Chanda source v1]\n";
+
+int messageHeadingIndex(const QTextBlock &block) {
+    const auto first = block.begin();
+    if (first.atEnd())
+        return -1;
+    const auto names = first.fragment().charFormat().anchorNames();
+    if (names.isEmpty() || !names.first().startsWith("message-"))
+        return -1;
+    return names.first().sliced(8).toInt();
+}
 
 bool isImageFile(const QUrl &url) {
     static const QStringList extensions{"png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff", "avif"};
@@ -258,6 +271,7 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
     renameButton->setObjectName("codexRename");
     auto *fresh = new QPushButton("Новый чат", this);
     QToolButton *treeButton = nullptr;
+    QToolButton *pinsButton = nullptr;
     if (mode == Mode::Assistant) {
         for (auto *control : QList<QWidget *>{model, effort, access, historyButton, renameButton, fresh})
             control->hide();
@@ -271,6 +285,14 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
             treeButton->setChecked(saved["treeVisible"].toBool(true));
             treeButton->setToolTip("Показать или скрыть файлы проекта");
             bar->addWidget(treeButton);
+        }
+        if (mode == Mode::Chat) {
+            pinsButton = new QToolButton(this);
+            pinsButton->setText("Закрепления");
+            pinsButton->setObjectName("codexPinsToggle");
+            pinsButton->setToolTip("Показать или скрыть закреплённые ответы");
+            pinsButton->setCheckable(true);
+            bar->addWidget(pinsButton);
         }
         bar->addWidget(new QLabel("Модель", this));
         bar->addWidget(model);
@@ -288,7 +310,13 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
     panes = new QSplitter(Qt::Horizontal, this);
     panes->setChildrenCollapsible(false);
     outer->addWidget(panes, 1);
-    auto *tree = new QTreeView(panes);
+    auto *sidebar = new QStackedWidget(panes);
+    auto *tree = new QTreeView(sidebar);
+    sidebar->addWidget(tree);
+    if (pinsButton) {
+        pins = new CodexPins(thread, saved["localPins"].toObject(), sidebar);
+        sidebar->addWidget(pins);
+    }
     tree->setObjectName("codexFileTree");
     auto *fs = new QFileSystemModel(tree);
     fs->setOption(QFileSystemModel::DontUseCustomDirectoryIcons);
@@ -313,13 +341,46 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
     auto *bodyLayout = new QVBoxLayout(body);
     bodyLayout->setContentsMargins(8, 0, 0, 0);
     if (mode == Mode::Assistant || !QFileInfo(directory).isDir()) {
-        tree->hide();
+        sidebar->hide();
         bodyLayout->setContentsMargins(0, 0, 0, 0);
     }
     auto *vertical = new QSplitter(Qt::Vertical, body);
     chat = new QTextBrowser(vertical);
     chat->setObjectName("codexTranscript");
     chat->setOpenLinks(false);
+    if (pins) {
+        chat->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(chat, &QTextBrowser::customContextMenuRequested, this, [this, pinsButton](const QPoint &point) {
+            const QPoint scroll(chat->horizontalScrollBar()->value(), chat->verticalScrollBar()->value());
+            std::unique_ptr<QMenu> menu(chat->createStandardContextMenu(point + scroll));
+            int index = -1;
+            for (auto block = chat->cursorForPosition(point).block(); block.isValid(); block = block.previous()) {
+                index = messageHeadingIndex(block);
+                if (index >= 0)
+                    break;
+            }
+            if (!reading && index >= 0 && index < transcript.size() && transcript.at(index).toObject()["role"] == "Кодекс") {
+                menu->addSeparator();
+                auto *action = menu->addAction("Закрепить ответ");
+                connect(action, &QAction::triggered, this, [this, pinsButton, index, reply = transcript.at(index)] {
+                    if (index >= transcript.size() || transcript.at(index) != reply)
+                        return;
+                    pins->pin(transcript, index);
+                    if (!pinsButton->isChecked())
+                        pinsButton->click();
+                });
+            }
+            menu->exec(chat->viewport()->mapToGlobal(point));
+        });
+        connect(pins, &CodexPins::jumpRequested, this, [this](const QJsonObject &pin) {
+            if (reading || (started && !authorized)) {
+                pendingJump = pin;
+                if (reading || transcript.isEmpty())
+                    return;
+            }
+            jumpToPin(pin);
+        });
+    }
     if (mode == Mode::Assistant)
         chat->setStyleSheet("QTextBrowser#codexTranscript { background: transparent; border: 0; }");
     activity = new QPlainTextEdit(vertical);
@@ -404,17 +465,29 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
     panes->setStretchFactor(0, 0);
     panes->setStretchFactor(1, 1);
     treeWidth = qMax(1, saved["treeWidth"].toInt(205));
-    panes->setSizes({treeWidth, 700});
-    if (treeButton) {
-        tree->setVisible(treeButton->isChecked());
-        connect(treeButton, &QToolButton::toggled, tree, [this, tree](bool visible) {
-            if (!visible)
-                treeWidth = qMax(1, panes->sizes().value(0, treeWidth));
-            tree->setVisible(visible);
-            if (visible)
+    if (pinsButton) {
+        const auto selectPanel = [this, sidebar, tree, treeButton, pinsButton](QWidget *panel) {
+            if (!sidebar->isHidden() && panes->sizes().value(0) > 0)
+                treeWidth = panes->sizes().first();
+            if (panel)
+                sidebar->setCurrentWidget(panel);
+            sidebar->setVisible(panel != nullptr);
+            if (treeButton)
+                treeButton->setChecked(panel == tree);
+            pinsButton->setChecked(panel == pins);
+            if (panel)
                 panes->setSizes({treeWidth, qMax(1, panes->width() - treeWidth)});
+        };
+        if (treeButton)
+            connect(treeButton, &QToolButton::clicked, this, [selectPanel, tree](bool on) { selectPanel(on ? tree : nullptr); });
+        connect(pinsButton, &QToolButton::clicked, this, [this, selectPanel](bool on) {
+            selectPanel(on ? pins : nullptr);
         });
+        sidebar->hide();
+        selectPanel(saved["pinsVisible"].toBool() ? static_cast<QWidget *>(pins) :
+                    treeButton && treeButton->isChecked() ? tree : nullptr);
     }
+    panes->setSizes({treeWidth, 700});
     for (const auto item : transcript) {
         const auto record = item.toObject();
         const auto message = record["prompt"].toString(text(record, "text"));
@@ -503,14 +576,15 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
             CloseHandle(std::exchange(jobHandle, nullptr));
 #endif
         started = ready = stopping = authorized = resumed = reading = renaming = false;
+        pendingJump = {};
         setRunning(false);
-        currentItem.clear();
         turn.clear();
         imageFiles.reset();
         loginId.clear();
         pending.clear();
         if (!currentText.isEmpty())
-            addMessage("Кодекс", std::exchange(currentText, QString{}));
+            addReply(std::exchange(currentText, QString{}), currentItem);
+        currentItem.clear();
         render();
         setStatus("Сеанс Codex завершён. Можно подключиться снова.");
     });
@@ -556,14 +630,16 @@ Codex::~Codex() {
 QJsonObject Codex::state() const {
     auto history = transcript;
     if (!currentText.isEmpty())
-        history.append(QJsonObject{{"role", "Кодекс"}, {"text", currentText}});
+        history.append(QJsonObject{{"role", "Кодекс"}, {"text", currentText}, {"itemId", currentItem}});
     QJsonArray draftImages;
     for (const auto &png : attachments)
         draftImages.append(QString::fromLatin1(png.toBase64()));
     return {{"kind", "codex"}, {"folder", directory}, {"thread", thread}, {"name", threadName},
         {"draft", compose->toPlainText()}, {"draftImages", draftImages}, {"messages", history},
         {"model", preferredModel}, {"effort", preferredEffort},
-        {"treeVisible", !panes->widget(0)->isHidden()},
+        {"treeVisible", !panes->widget(0)->isHidden() && (!pins || !pins->isVisibleTo(panes))},
+        {"pinsVisible", pins && pins->isVisibleTo(panes)},
+        {"localPins", pins ? pins->localState() : QJsonObject{}},
         {"treeWidth", panes->widget(0)->isHidden() ? treeWidth : panes->sizes().value(0, treeWidth)}};
 }
 
@@ -968,6 +1044,8 @@ void Codex::send() {
             }
             const bool firstThread = thread.isEmpty() && !id.isEmpty();
             thread = id;
+            if (pins)
+                pins->setThread(thread);
             resumed = !thread.isEmpty();
             if (firstThread)
                 emit threadIdentified();
@@ -1043,7 +1121,7 @@ void Codex::notification(const QString &method, const QJsonObject &data) {
     if (method == "item/agentMessage/delta") {
         const auto item = text(data, "itemId");
         if (currentItem != item && !currentText.isEmpty())
-            addMessage("Кодекс", std::exchange(currentText, QString{}));
+            addReply(std::exchange(currentText, QString{}), currentItem);
         currentItem = item;
         currentText += text(data, "delta");
         if (!streaming->isActive())
@@ -1056,7 +1134,7 @@ void Codex::notification(const QString &method, const QJsonObject &data) {
                 currentItem.clear();
                 currentText.clear();
             }
-            addMessage("Кодекс", text(item, "text"));
+            addReply(text(item, "text"), text(item, "id"));
         } else if (type == "commandExecution" && method == "item/started") {
             const auto command = text(item, "command");
             commandContext.insert(text(item, "id"), command);
@@ -1075,7 +1153,7 @@ void Codex::notification(const QString &method, const QJsonObject &data) {
         activity->setTextCursor(cursor);
     } else if (method == "turn/completed") {
         if (!currentText.isEmpty())
-            addMessage("Кодекс", std::exchange(currentText, QString{}));
+            addReply(std::exchange(currentText, QString{}), currentItem);
         currentItem.clear();
         turn.clear();
         imageFiles.reset();
@@ -1199,6 +1277,7 @@ void Codex::readThread() {
         [this](const QJsonObject &reply, const QString &error) {
             if (!error.isEmpty()) {
                 reading = false;
+                pendingJump = {};
                 const auto backup = QDir(directory).filePath("conversation.jsonl");
                 if (mode == Mode::Assistant && QFileInfo(backup).isFile()) {
                     resumePath = backup;
@@ -1211,6 +1290,7 @@ void Codex::readThread() {
             const auto info = reply["thread"].toObject();
             if (text(info, "id") != thread || !sameFolder(text(info, "cwd"), directory)) {
                 reading = false;
+                pendingJump = {};
                 contextMismatch = true;
                 setStatus("Чат недоступен в текущей папке.");
                 return;
@@ -1236,9 +1316,7 @@ void Codex::readThread() {
                     sent.clear();
                     transcript = {};
                     restoreMessages(data["thread"].toObject()["turns"].toArray());
-                    reading = false;
-                    emit stateChanged();
-                    setStatus("Codex готов.");
+                    finishHistory("Codex готов.");
                 });
         });
 }
@@ -1250,6 +1328,7 @@ void Codex::readPage(const QString &cursor) {
     request("thread/turns/list", params, [this, cursor](const QJsonObject &result, const QString &error) {
         if (!error.isEmpty()) {
             reading = false;
+            pendingJump = {};
             setStatus(error);
             return;
         }
@@ -1264,10 +1343,37 @@ void Codex::readPage(const QString &cursor) {
             readPage(next);
             return;
         }
-        reading = false;
-        emit stateChanged();
-        setStatus(next.isEmpty() ? "Codex готов." : "Codex вернул повторную страницу истории.");
+        finishHistory(next.isEmpty() ? "Codex готов." : "Codex вернул повторную страницу истории.");
     });
+}
+
+void Codex::finishHistory(const QString &message) {
+    reading = false;
+    emit stateChanged();
+    setStatus(message);
+    if (!pendingJump.isEmpty())
+        jumpToPin(std::exchange(pendingJump, QJsonObject{}));
+}
+
+void Codex::jumpToPin(const QJsonObject &pin) {
+    const int index = CodexPins::locate(transcript, pin);
+    if (index < 0) {
+        setStatus("Ответ не найден в истории этого чата.");
+        return;
+    }
+    for (auto block = chat->document()->begin(); block.isValid(); block = block.next()) {
+        if (messageHeadingIndex(block) != index)
+            continue;
+        QTextEdit::ExtraSelection heading;
+        heading.cursor = QTextCursor(block);
+        heading.cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+        heading.format.setBackground(chat->palette().highlight());
+        heading.format.setForeground(chat->palette().highlightedText());
+        chat->setExtraSelections({heading});
+        auto *scroll = chat->verticalScrollBar();
+        scroll->setValue(scroll->value() + chat->cursorRect(QTextCursor(block)).top() - int(chat->document()->documentMargin()));
+        return;
+    }
 }
 
 void Codex::restoreMessages(const QJsonArray &turns) {
@@ -1304,7 +1410,7 @@ void Codex::restoreMessages(const QJsonArray &turns) {
             } else if (type == "agentMessage") {
                 const auto line = text(item, "text");
                 if (!line.isEmpty())
-                    transcript.append(QJsonObject{{"role", "Кодекс"}, {"text", line}});
+                    transcript.append(QJsonObject{{"role", "Кодекс"}, {"text", line}, {"itemId", text(item, "id")}});
             }
         }
     }
@@ -1369,6 +1475,8 @@ bool Codex::loadConversation(const QString &id) {
             !transcript.isEmpty() || !attachments.isEmpty() || !compose->toPlainText().isEmpty())
         return false;
     thread = id;
+    if (pins)
+        pins->setThread(thread);
     if (authorized)
         readThread();
     else
@@ -1485,9 +1593,9 @@ QString Codex::currentStatus() const {
     return status->text();
 }
 
-void Codex::addMessage(const QString &role, const QString &message) {
+void Codex::addReply(const QString &message, const QString &itemId) {
     if (!message.isEmpty())
-        transcript.append(QJsonObject{{"role", role}, {"text", message}});
+        transcript.append(QJsonObject{{"role", "Кодекс"}, {"text", message}, {"itemId", itemId}});
     render();
 }
 
@@ -1496,8 +1604,11 @@ void Codex::render() {
     const int position = scroll->value();
     const bool bottom = position >= scroll->maximum() - 8;
     QString html;
-    const auto put = [&html](const QString &role, const QString &message) {
-        html += "<p><b>" + role.toHtmlEscaped() + "</b></p><p style='white-space:pre-wrap'>" +
+    const auto put = [this, &html](const QString &role, const QString &message, qsizetype index) {
+        auto heading = role.toHtmlEscaped();
+        if (pins)
+            heading = "<a name='message-" + QString::number(index) + "'>" + heading + "</a>";
+        html += "<p><b>" + heading + "</b></p><p style='white-space:pre-wrap'>" +
             message.toHtmlEscaped().replace('\n', "<br>") + "</p>";
     };
     qsizetype first = 0;
@@ -1511,10 +1622,11 @@ void Codex::render() {
     }
     for (qsizetype i = first; i < transcript.size(); ++i) {
         const auto item = transcript.at(i);
-        put(text(item.toObject(), "role"), text(item.toObject(), "text"));
+        put(text(item.toObject(), "role"), text(item.toObject(), "text"), i);
     }
     if (!currentText.isEmpty())
-        put("Кодекс", currentText);
+        put("Кодекс", currentText, transcript.size());
+    chat->setExtraSelections({});
     chat->setHtml(html);
     scroll->setValue(bottom ? scroll->maximum() : position);
     emit stateChanged();

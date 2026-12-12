@@ -37,6 +37,7 @@
 #include <QPdfWriter>
 #include <QPushButton>
 #include <QScopeGuard>
+#include <QScrollBar>
 #include <QSettings>
 #include <QSplitter>
 #include <QSpinBox>
@@ -139,7 +140,8 @@ int mockServer() {
         }
         if (method == "thread/turns/list") {
             const bool first = !packet["params"].toObject().contains("cursor");
-            const auto item = QJsonObject{{"type", "agentMessage"}, {"text", first ? "Начало" : "Конец"}};
+            const auto item = QJsonObject{{"type", "agentMessage"}, {"id", first ? "start-id" : "a"},
+                                          {"text", first ? "Начало" : "Конец"}};
             result["data"] = QJsonArray{QJsonObject{{"items", QJsonArray{item}}}};
             if (first)
                 result["nextCursor"] = "page-2";
@@ -277,13 +279,96 @@ private slots:
         Codex chat(tmp.path(), {});
         auto *toggle = chat.findChild<QToolButton *>("codexTreeToggle");
         auto *tree = chat.findChild<QWidget *>("codexFileTree");
-        QVERIFY(toggle && tree && !tree->isHidden());
+        QVERIFY(toggle && tree && tree->isVisibleTo(&chat));
         toggle->click();
-        QVERIFY(tree->isHidden());
+        QVERIFY(!tree->isVisibleTo(&chat));
         Codex restored(tmp.path(), chat.state());
-        QVERIFY(restored.findChild<QWidget *>("codexFileTree")->isHidden());
+        QVERIFY(!restored.findChild<QWidget *>("codexFileTree")->isVisibleTo(&restored));
         restored.findChild<QToolButton *>("codexTreeToggle")->click();
-        QVERIFY(!restored.findChild<QWidget *>("codexFileTree")->isHidden());
+        QVERIFY(restored.findChild<QWidget *>("codexFileTree")->isVisibleTo(&restored));
+    }
+
+    void codexPinnedReplies() {
+        const auto prefix = QString(49, QChar(u'я')) + QStringLiteral("🌿");
+        const QString marker = "вторая строка <ответа>";
+        const QJsonObject repeated{{"role", "Кодекс"}, {"text", prefix + "\n" + marker}};
+        const QJsonObject filler{{"role", "Вы"}, {"text", QStringLiteral("Промежуток\n").repeated(40)}};
+        const QJsonObject shortReply{{"role", "Кодекс"}, {"text", "План работ"}, {"itemId", "unique"}};
+        QJsonArray messages{filler, repeated, filler, repeated, filler, shortReply, filler};
+        QJsonObject saved{{"thread", "pinned-chat"}, {"messages", messages}, {"draft", "Мой черновик"}};
+        const auto pinAt = [](QTextBrowser *log, QTextCursor cursor) {
+            if (cursor.isNull())
+                return false;
+            cursor.clearSelection();
+            log->setTextCursor(cursor);
+            log->ensureCursorVisible();
+            return triggerContextAction(log, log->cursorRect(cursor).center(), "Закрепить ответ");
+        };
+        auto secondMatch = [&](QTextBrowser *log) {
+            return log->document()->find(marker, log->document()->find(marker));
+        };
+        {
+            Codex chat(tmp.path(), saved);
+            chat.resize(1200, 620);
+            chat.show();
+            auto *log = chat.findChild<QTextBrowser *>("codexTranscript");
+            auto *list = chat.findChild<QListWidget *>("codexPinList");
+            QVERIFY(log && list);
+            QVERIFY(!pinAt(log, log->document()->find("Промежуток")));
+            QVERIFY(pinAt(log, secondMatch(log)));
+            QCOMPARE(list->count(), 1);
+            QVERIFY(list->isVisible());
+            QCOMPARE(list->item(0)->text(), prefix + "…");
+            QVERIFY(pinAt(log, secondMatch(log)));
+            QCOMPARE(list->count(), 1);
+            QToolButton *rename = nullptr;
+            for (auto *button : chat.findChildren<QToolButton *>())
+                if (button->text() == "Переименовать")
+                    rename = button;
+            QVERIFY(rename && rename->isEnabled());
+            QTimer::singleShot(0, &chat, [] {
+                if (auto *dialog = qobject_cast<QInputDialog *>(QApplication::activeModalWidget())) {
+                    dialog->setTextValue("Второй пример");
+                    dialog->accept();
+                }
+            });
+            rename->click();
+            QCOMPARE(list->item(0)->text(), "Второй пример");
+            QVERIFY(pinAt(log, log->document()->find("План работ")));
+            QCOMPARE(list->count(), 2);
+            QCOMPARE(list->item(1)->text(), "План работ");
+            saved = chat.state();
+            QVERIFY(saved["pinsVisible"].toBool());
+            QCOMPARE(saved["draft"].toString(), "Мой черновик");
+        }
+        messages[5] = QJsonObject{{"role", "Кодекс"}, {"itemId", "unique"}, {"text", "Уточнённый план"}};
+        messages.prepend(filler);
+        saved["messages"] = messages;
+        Codex restored(tmp.path(), saved);
+        restored.resize(1200, 620);
+        restored.show();
+        auto *list = restored.findChild<QListWidget *>("codexPinList");
+        auto *log = restored.findChild<QTextBrowser *>("codexTranscript");
+        QVERIFY(list->isVisible());
+        QCOMPARE(list->count(), 2);
+        for (int row = 0; row < 2; ++row) {
+            const bool secondExample = list->item(row)->text() == "Второй пример";
+            const auto target = secondExample ? secondMatch(log) : log->document()->find("Уточнённый план");
+            log->verticalScrollBar()->setValue(0);
+            QVERIFY(log->cursorRect(target).top() > log->viewport()->height());
+            const auto point = list->visualItemRect(list->item(row)).center();
+            QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+            QTRY_VERIFY(log->viewport()->rect().contains(log->cursorRect(target).center()));
+            QCOMPARE(log->extraSelections().size(), 1);
+            QCOMPARE(log->extraSelections().first().cursor.block(), target.block().previous());
+        }
+        Codex other(tmp.path(), {{"thread", "unrelated-chat"}, {"messages", messages}});
+        QCOMPARE(other.findChild<QListWidget *>("codexPinList")->count(), 0);
+        QVERIFY(triggerContextAction(list, list->visualItemRect(list->item(0)).center(), "Открепить"));
+        QCOMPARE(list->count(), 1);
+        Codex reopened(tmp.path(), saved);
+        QCOMPARE(reopened.findChild<QListWidget *>("codexPinList")->count(), 1);
+        QCOMPARE(reopened.state()["messages"], saved["messages"]);
     }
 
 #ifdef Q_OS_WIN
@@ -1066,7 +1151,11 @@ private slots:
         QTRY_VERIFY(log->toPlainText().contains("Проверка связи"));
         QCOMPARE(chat.threadId(), "fixture-thread");
         QCOMPARE(chat.state()["messages"].toArray().size(), 2);
+        QCOMPARE(chat.state()["messages"].toArray().last().toObject()["itemId"].toString(), "a");
         QCOMPARE(log->toPlainText().count("Проверка"), 1);
+        const auto answer = log->document()->find("Проверка связи");
+        log->setTextCursor(answer);
+        QVERIFY(triggerContextAction(log, log->cursorRect(answer).center(), "Закрепить ответ"));
         QTest::keyClick(input, Qt::Key_Up);
         QCOMPARE(input->toPlainText(), "Привет");
         input->clear();
@@ -1082,13 +1171,20 @@ private slots:
         QTRY_COMPARE(log->toPlainText().count("Проверка связи"), 2);
         QCOMPARE(chat.state()["draftImages"].toArray().size(), 0);
         QCOMPARE(log->toPlainText().count("[Изображений: 1]"), 2);
-        Codex restored(tmp.path(), {{"thread", "fixture-thread"}});
+        Codex restored(tmp.path(), {{"thread", "fixture-thread"}, {"pinsVisible", true}});
+        restored.show();
         restored.activate();
+        auto *pins = restored.findChild<QListWidget *>("codexPinList");
+        QCOMPARE(pins->count(), 1);
+        QTest::mouseClick(pins->viewport(), Qt::LeftButton, Qt::NoModifier, pins->visualItemRect(pins->item(0)).center());
         auto *history = restored.findChild<QTextBrowser *>("codexTranscript");
         QVERIFY(history);
         QTRY_VERIFY(history->toPlainText().contains("Конец"));
         QVERIFY(history->toPlainText().contains("Начало"));
         QCOMPARE(restored.state()["messages"].toArray().size(), 2);
+        QCOMPARE(restored.state()["messages"].toArray().last().toObject()["itemId"].toString(), "a");
+        QTRY_COMPARE(history->extraSelections().size(), 1);
+        QCOMPARE(history->extraSelections().first().cursor.block().next().text(), "Конец");
         qunsetenv("LISTVA_CODEX_EXE");
     }
     void quickCodexHistory() {

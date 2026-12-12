@@ -25,6 +25,7 @@ class QSplitter;
 class QTextBrowser;
 class QToolButton;
 class CodexHistory;
+class CodexPins;
 
 class Codex final : public QWidget {
     Q_OBJECT
@@ -73,6 +74,8 @@ private:
     void efforts();
     void readThread();
     void readPage(const QString &cursor);
+    void finishHistory(const QString &message);
+    void jumpToPin(const QJsonObject &pin);
     void restoreMessages(const QJsonArray &turns);
     bool attachImages(const QMimeData &data);
     void addImage(QImage image);
@@ -83,7 +86,7 @@ private:
     void loadHistory(bool reset);
     void renameConversation(const QString &id, const QString &name, QWidget *parent,
                             std::function<void(const QString &)> renamed = {});
-    void addMessage(const QString &role, const QString &text);
+    void addReply(const QString &message, const QString &itemId);
     void render();
     void setRunning(bool active);
     void updateControls();
@@ -111,6 +114,8 @@ private:
     QHash<QString, QDialog *> requests;
     QTimer *streaming = nullptr;
     QSplitter *panes = nullptr;
+    CodexPins *pins = nullptr;
+    QJsonObject pendingJump;
     int treeWidth = 205;
     QComboBox *model = nullptr, *effort = nullptr, *access = nullptr;
     QTextBrowser *chat = nullptr;
