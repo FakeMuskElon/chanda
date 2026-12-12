@@ -8,3 +8,8 @@ https://doc.qt.io/qt-6.8/licenses-used-in-qt.html
 The Windows build uses the GCC 13.1.0 runtime libraries and MinGW-w64 winpthreads.
 The GCC libraries carry the GCC Runtime Library Exception, included here.
 The miniz license is provided in miniz.txt.
+
+The optional SSH extension downloads the unmodified PuTTY 0.85 client from the official release site.
+PuTTY includes its MIT licence in its About dialog.
+https://www.chiark.greenend.org.uk/~sgtatham/putty/releases/0.85.html
+https://www.chiark.greenend.org.uk/~sgtatham/putty/licence.html

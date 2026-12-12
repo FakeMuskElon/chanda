@@ -6,7 +6,7 @@
 class ExtensionPackage final : public QObject {
     Q_OBJECT
 public:
-    enum class Kind { Player, Codex };
+    enum class Kind { Player, Codex, Ssh };
     explicit ExtensionPackage(Kind kind, QObject *parent);
     ~ExtensionPackage() override;
 

@@ -257,11 +257,21 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
     renameButton = new QPushButton("Переименовать", this);
     renameButton->setObjectName("codexRename");
     auto *fresh = new QPushButton("Новый чат", this);
+    QToolButton *treeButton = nullptr;
     if (mode == Mode::Assistant) {
         for (auto *control : QList<QWidget *>{model, effort, access, historyButton, renameButton, fresh})
             control->hide();
     } else {
         auto *bar = new QHBoxLayout;
+        if (mode == Mode::Chat && QFileInfo(folder).isDir()) {
+            treeButton = new QToolButton(this);
+            treeButton->setObjectName("codexTreeToggle");
+            treeButton->setText("Файлы");
+            treeButton->setCheckable(true);
+            treeButton->setChecked(saved["treeVisible"].toBool(true));
+            treeButton->setToolTip("Показать или скрыть файлы проекта");
+            bar->addWidget(treeButton);
+        }
         bar->addWidget(new QLabel("Модель", this));
         bar->addWidget(model);
         bar->addWidget(new QLabel("Усилие", this));
@@ -393,7 +403,18 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
     bodyLayout->addLayout(actions);
     panes->setStretchFactor(0, 0);
     panes->setStretchFactor(1, 1);
-    panes->setSizes({saved["treeWidth"].toInt(205), 700});
+    treeWidth = qMax(1, saved["treeWidth"].toInt(205));
+    panes->setSizes({treeWidth, 700});
+    if (treeButton) {
+        tree->setVisible(treeButton->isChecked());
+        connect(treeButton, &QToolButton::toggled, tree, [this, tree](bool visible) {
+            if (!visible)
+                treeWidth = qMax(1, panes->sizes().value(0, treeWidth));
+            tree->setVisible(visible);
+            if (visible)
+                panes->setSizes({treeWidth, qMax(1, panes->width() - treeWidth)});
+        });
+    }
     for (const auto item : transcript) {
         const auto record = item.toObject();
         const auto message = record["prompt"].toString(text(record, "text"));
@@ -542,7 +563,8 @@ QJsonObject Codex::state() const {
     return {{"kind", "codex"}, {"folder", directory}, {"thread", thread}, {"name", threadName},
         {"draft", compose->toPlainText()}, {"draftImages", draftImages}, {"messages", history},
         {"model", preferredModel}, {"effort", preferredEffort},
-        {"treeWidth", panes->sizes().value(0, 205)}};
+        {"treeVisible", !panes->widget(0)->isHidden()},
+        {"treeWidth", panes->widget(0)->isHidden() ? treeWidth : panes->sizes().value(0, treeWidth)}};
 }
 
 bool Codex::eventFilter(QObject *watched, QEvent *event) {

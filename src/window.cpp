@@ -1,4 +1,7 @@
 #include "window.hpp"
+#ifdef Q_OS_WIN
+#include "ssh_tab.hpp"
+#endif
 #include "appearance.hpp"
 #include "assistant.hpp"
 #include "browser.hpp"
@@ -224,6 +227,22 @@ Window::Window(const QString &initial)
             refreshSourceActions();
     });
     mediaPackage = new ExtensionPackage(ExtensionPackage::Kind::Player, this);
+#if defined(Q_OS_WIN) && defined(Q_PROCESSOR_X86_64)
+    sshPackage = new ExtensionPackage(ExtensionPackage::Kind::Ssh, this);
+    sshButton = new QToolButton(side);
+    sshButton->setObjectName("quickSsh");
+    sshButton->setText("SSH");
+    sshButton->setToolTip("Открыть новое SSH-подключение");
+    extensions->addWidget(sshButton, 0, Qt::AlignLeft);
+    connect(sshButton, &QToolButton::clicked, this, [this] {
+        auto *page = new SshTab(sshPackage, tabs);
+        connect(page, &QWidget::windowTitleChanged, this, [this, page](const QString &title) {
+            tabs->setTabText(tabs->indexOf(page), tabLabel(title));
+        });
+        tabs->setCurrentIndex(tabs->addTab(page, "SSH"));
+        sshPackage->start();
+    });
+#endif
     codexHistoryButton = new QToolButton(side);
     codexHistoryButton->setObjectName("quickCodex");
     codexHistoryButton->setText("Codex");
@@ -335,6 +354,39 @@ Window::Window(const QString &initial)
     tabs->setMovable(true);
     tabs->tabBar()->setAcceptDrops(true);
     tabs->tabBar()->setChangeCurrentOnDrag(true);
+    auto *tabBar = tabs->tabBar();
+    tabBar->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(tabBar, &QTabBar::customContextMenuRequested, this, [this, tabBar](const QPoint &point) {
+        const int index = tabBar->tabAt(point);
+        if (index < 0)
+            return;
+        const QPointer<QWidget> clicked = tabs->widget(index);
+        QMenu menu(this);
+        const auto add = [&](const QString &label, bool keepClicked, bool onlyRight) {
+            auto *action = menu.addAction(label);
+            action->setEnabled(onlyRight ? index + 1 < tabs->count() : !keepClicked || tabs->count() > 1);
+            connect(action, &QAction::triggered, this, [this, clicked, keepClicked, onlyRight] {
+                const int anchor = tabs->indexOf(clicked);
+                if (anchor < 0)
+                    return;
+                QList<QPointer<QWidget>> targets;
+                for (int i = tabs->count() - 1; i >= (onlyRight ? anchor + 1 : 0); --i)
+                    if (!keepClicked || i != anchor)
+                        targets.append(tabs->widget(i));
+                for (const auto &page : targets) {
+                    if (!page || tabs->indexOf(page) < 0)
+                        continue;
+                    closeTab(tabs->indexOf(page));
+                    if (tabs->indexOf(page) >= 0)
+                        break;
+                }
+            });
+        };
+        add("Закрыть все вкладки", false, false);
+        add("Закрыть остальные вкладки", true, false);
+        add("Закрыть вкладки справа", true, true);
+        menu.exec(tabBar->mapToGlobal(point));
+    });
     tabs->setDocumentMode(true);
     navigationToggle = new QToolButton(tabs);
     navigationToggle->setObjectName("navigationToggle");
@@ -450,7 +502,8 @@ void Window::openSettings() {
             if (enabled->isChecked() && package) {
                 const bool ready = id == Extension::Codex ? !Codex::executable().isEmpty() : package->ready();
                 if (ready)
-                    text = id == Extension::Codex ? "Codex CLI подключён." : "Плеер установлен.";
+                    text = id == Extension::Codex ? "Codex CLI подключён." :
+                        id == Extension::Ssh ? "SSH-клиент установлен." : "Плеер установлен.";
                 else if (!package->message().isEmpty())
                     text = package->message();
                 retryInstall = !ready && !package->busy();
@@ -504,6 +557,8 @@ void Window::openSettings() {
 #endif
 #endif
     row(Extension::Codex, "Codex", "enableCodexExtension", "Использует установленный Codex CLI или скачивает его для Windows x64 (162 МБ).", codexPackage);
+    if (sshPackage)
+        row(Extension::Ssh, "SSH-клиент", "enableSsh", "Интерактивный терминал PuTTY (1,7 МБ).", sshPackage);
     row(Extension::Performance, "Производительность", "enablePerformanceWidget", {});
     extensionLayout->addStretch(1);
 
@@ -526,6 +581,7 @@ QString Window::extensionId(Extension extension) {
     case Extension::Player: return "player";
     case Extension::Codex: return "codex";
     case Extension::Performance: return "performance";
+    case Extension::Ssh: return "ssh";
     }
     return {};
 }
@@ -552,6 +608,7 @@ void Window::refreshExtensions() {
 #endif
     show(codexHistoryButton, Extension::Codex);
     show(mediaButton, Extension::Player);
+    show(sshButton, Extension::Ssh);
     show(performanceWidget, Extension::Performance);
     refreshSourceActions();
 }
@@ -633,6 +690,16 @@ void Window::setExtensionEnabled(Extension extension, bool enabled) {
                 std::exchange(assistant, nullptr)->deleteLater();
             for (int i = tabs->count() - 1; i >= 0; --i)
                 if (qobject_cast<Codex *>(tabs->widget(i)))
+                    closeTab(i);
+        }
+        break;
+    case Extension::Ssh:
+        if (sshPackage && enabled)
+            sshPackage->start();
+        else if (sshPackage) {
+            sshPackage->cancel();
+            for (int i = tabs->count() - 1; i >= 0; --i)
+                if (tabs->widget(i)->objectName() == "sshTab")
                     closeTab(i);
         }
         break;

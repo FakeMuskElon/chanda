@@ -39,6 +39,7 @@
 #include <QScopeGuard>
 #include <QSettings>
 #include <QSplitter>
+#include <QSpinBox>
 #include <QStatusBar>
 #include <QTabBar>
 #include <QTabWidget>
@@ -231,6 +232,92 @@ private slots:
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, tmp.filePath("config"));
         QSettings(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++").setValue("dark", true);
     }
+    void tabMenusAndCodexPanel() {
+        Window window(tmp.path());
+        window.show();
+        auto *tabs = window.findChild<QTabWidget *>("mainTabs");
+        auto *bar = tabs->tabBar();
+        auto *plus = qobject_cast<QToolButton *>(tabs->cornerWidget());
+        QVERIFY(plus);
+        for (int i = 0; i < 3; ++i)
+            plus->click();
+        QVERIFY(tabs->count() >= 4);
+        auto *first = tabs->widget(0);
+        auto *second = tabs->widget(1);
+        QVERIFY(triggerContextAction(bar, bar->tabRect(1).center(), "Закрыть вкладки справа"));
+        QCOMPARE(tabs->count(), 2);
+        QCOMPARE(tabs->widget(0), first);
+        QCOMPARE(tabs->widget(1), second);
+        QVERIFY(triggerContextAction(bar, bar->tabRect(1).center(), "Закрыть остальные вкладки"));
+        QCOMPARE(tabs->count(), 1);
+        QCOMPARE(tabs->widget(0), second);
+        QVERIFY(triggerContextAction(bar, bar->tabRect(0).center(), "Закрыть все вкладки"));
+        QCOMPARE(tabs->count(), 1);
+        QVERIFY(tabs->widget(0) != second);
+
+        const auto path = tmp.filePath("bulk-close.txt");
+        QVERIFY(put(path, "original"));
+        window.openTextFile(path);
+        auto *edit = tabs->currentWidget()->findChild<QPlainTextEdit *>("editorText");
+        QVERIFY(edit);
+        edit->insertPlainText("draft");
+        QTimer cancel;
+        connect(&cancel, &QTimer::timeout, &window, [&cancel] {
+            if (auto *prompt = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                cancel.stop();
+                prompt->reject();
+            }
+        });
+        cancel.start(10);
+        QVERIFY(triggerContextAction(bar, bar->tabRect(0).center(), "Закрыть все вкладки"));
+        QCOMPARE(tabs->count(), 2);
+        QVERIFY(edit->document()->isModified());
+        QCOMPARE(get(path), QByteArray("original"));
+
+        Codex chat(tmp.path(), {});
+        auto *toggle = chat.findChild<QToolButton *>("codexTreeToggle");
+        auto *tree = chat.findChild<QWidget *>("codexFileTree");
+        QVERIFY(toggle && tree && !tree->isHidden());
+        toggle->click();
+        QVERIFY(tree->isHidden());
+        Codex restored(tmp.path(), chat.state());
+        QVERIFY(restored.findChild<QWidget *>("codexFileTree")->isHidden());
+        restored.findChild<QToolButton *>("codexTreeToggle")->click();
+        QVERIFY(!restored.findChild<QWidget *>("codexFileTree")->isHidden());
+    }
+
+#ifdef Q_OS_WIN
+    void optionalSshTerminal() {
+        const auto port = qEnvironmentVariableIntValue("CHANDA_CHECK_SSH_PORT");
+        if (!port)
+            QSKIP("Requires a local SSH test server");
+        Window window(tmp.path());
+        window.show();
+        window.findChild<QToolButton *>("settingsButton")->click();
+        auto *settings = window.findChild<QDialog *>("appSettings");
+        auto *enable = settings->findChild<QCheckBox *>("enableSsh");
+        enable->setChecked(true);
+        auto *label = settings->findChild<QLabel *>("sshInstallStatus");
+        QTRY_COMPARE_WITH_TIMEOUT(label->text(), "SSH-клиент установлен.", 60000);
+        settings->close();
+        window.findChild<QToolButton *>("quickSsh")->click();
+        auto *tabs = window.findChild<QTabWidget *>("mainTabs");
+        auto *ssh = tabs->currentWidget();
+        QCOMPARE(ssh->objectName(), "sshTab");
+        ssh->findChild<QLineEdit *>("sshHost")->setText("127.0.0.1");
+        ssh->findChild<QLineEdit *>("sshUser")->setText("chanda-test");
+        ssh->findChild<QSpinBox *>("sshPort")->setValue(port);
+        ssh->findChild<QPushButton *>("sshConnect")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(ssh->findChild<QWidget *>("sshTerminal"), 15000);
+        QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(qEnvironmentVariable("CHANDA_CHECK_SSH_MARKER")), 30000);
+        auto *process = ssh->findChild<QProcess *>();
+        QPointer<QProcess> guard(process);
+        QVERIFY(process && process->state() == QProcess::Running);
+        tabs->tabCloseRequested(tabs->currentIndex());
+        QTRY_VERIFY(!guard);
+    }
+#endif
+
     void files() {
         QDir root(tmp.path());
         QVERIFY(root.mkpath("исходная/пустая"));

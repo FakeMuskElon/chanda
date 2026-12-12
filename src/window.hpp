@@ -51,7 +51,7 @@ private:
     void updateFavorites();
     void closeTab(int index);
     void openSettings();
-    enum class Extension { Web, Player, Codex, Performance };
+    enum class Extension { Web, Player, Codex, Performance, Ssh };
     static QString extensionId(Extension extension);
     bool extensionEnabled(Extension extension) const;
     bool extensionShown(Extension extension) const;
@@ -82,6 +82,8 @@ private:
     PerformanceWidget *performanceWidget = nullptr;
     ExtensionPackage *codexPackage = nullptr;
     ExtensionPackage *mediaPackage = nullptr;
+    ExtensionPackage *sshPackage = nullptr;
+    QToolButton *sshButton = nullptr;
     QToolButton *mediaButton = nullptr;
 #ifdef CHANDA_MEDIA_PLAYER
     MediaPage *mediaPage = nullptr;

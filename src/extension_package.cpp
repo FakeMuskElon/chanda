@@ -41,6 +41,12 @@ const Package &package(ExtensionPackage::Kind kind) {
         QByteArray::fromBase64("mtEih+wFTZwiWqY+zpuf7PIknEDUUAob5s3Cr5uRu4YeNYUZr9kJrNEZGLmYLs23gUj4Xu4kja1MpKiEr7DlEQ=="),
         QCryptographicHash::Sha512, 162219372, {"--strip-components", "3", codexArchiveRoot},
         {"bin/codex.exe", "codex-package.json", "codex-resources/codex-command-runner.exe"}};
+    static const Package ssh{"extensions/putty-0.85-x64",
+        QUrl("https://the.earth.li/~sgtatham/putty/0.85/w64/putty.exe"),
+        QByteArray::fromHex("d01fdb5aae8f112526040a39b0bfb9e27d813003178645e65f8d1cfdb2a26c87"),
+        QCryptographicHash::Sha256, 1706136, {}, {"putty.exe"}};
+    if (kind == ExtensionPackage::Kind::Ssh)
+        return ssh;
     return kind == ExtensionPackage::Kind::Player ? player : codex;
 }
 
@@ -144,6 +150,13 @@ struct ExtensionPackage::Download {
         const QDir payload(QDir(stage->path()).filePath("payload"));
         if (!QDir().mkpath(payload.path())) {
             fail("Не удалось создать папку расширения.");
+            return;
+        }
+        if (owner->kind == Kind::Ssh) {
+            if (!archive.rename(payload.filePath("putty.exe")))
+                fail("Не удалось сохранить SSH-клиент.");
+            else
+                publish(payload);
             return;
         }
         QObject::connect(&extractor, &QProcess::errorOccurred, owner, [this](QProcess::ProcessError error) {

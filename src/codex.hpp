@@ -111,6 +111,7 @@ private:
     QHash<QString, QDialog *> requests;
     QTimer *streaming = nullptr;
     QSplitter *panes = nullptr;
+    int treeWidth = 205;
     QComboBox *model = nullptr, *effort = nullptr, *access = nullptr;
     QTextBrowser *chat = nullptr;
     QWidget *attachmentTray = nullptr;
