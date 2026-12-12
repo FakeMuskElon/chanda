@@ -1,4 +1,5 @@
 #include "codex.hpp"
+#include "codex_links.hpp"
 #include "codex_pins.hpp"
 #include "extension_package.hpp"
 #include "portable.hpp"
@@ -348,18 +349,25 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
     chat = new QTextBrowser(vertical);
     chat->setObjectName("codexTranscript");
     chat->setOpenLinks(false);
-    if (pins) {
+    if (mode != Mode::History) {
+        CodexLinks::installStyle(chat);
+        connect(chat, &QTextBrowser::anchorClicked, this, [this](const QUrl &url) { emit linkRequested(url, false); });
         chat->setContextMenuPolicy(Qt::CustomContextMenu);
         connect(chat, &QTextBrowser::customContextMenuRequested, this, [this, pinsButton](const QPoint &point) {
             const QPoint scroll(chat->horizontalScrollBar()->value(), chat->verticalScrollBar()->value());
             std::unique_ptr<QMenu> menu(chat->createStandardContextMenu(point + scroll));
+            const QUrl url(chat->anchorAt(point));
+            if (url.isLocalFile() && QFileInfo(url.toLocalFile()).isFile()) {
+                menu->addSeparator();
+                menu->addAction("Открыть директорию расположения", this, [this, url] { emit linkRequested(url, true); });
+            }
             int index = -1;
             for (auto block = chat->cursorForPosition(point).block(); block.isValid(); block = block.previous()) {
                 index = messageHeadingIndex(block);
                 if (index >= 0)
                     break;
             }
-            if (!reading && index >= 0 && index < transcript.size() && transcript.at(index).toObject()["role"] == "Кодекс") {
+            if (pins && !reading && index >= 0 && index < transcript.size() && transcript.at(index).toObject()["role"] == "Кодекс") {
                 menu->addSeparator();
                 auto *action = menu->addAction("Закрепить ответ");
                 connect(action, &QAction::triggered, this, [this, pinsButton, index, reply = transcript.at(index)] {
@@ -372,6 +380,8 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
             }
             menu->exec(chat->viewport()->mapToGlobal(point));
         });
+    }
+    if (pins) {
         connect(pins, &CodexPins::jumpRequested, this, [this](const QJsonObject &pin) {
             if (reading || (started && !authorized)) {
                 pendingJump = pin;
@@ -1623,7 +1633,7 @@ void Codex::render() {
         if (pins)
             heading = "<a name='message-" + QString::number(index) + "'>" + heading + "</a>";
         html += "<p><b>" + heading + "</b></p><p style='white-space:pre-wrap'>" +
-            message.toHtmlEscaped().replace('\n', "<br>") + "</p>";
+            CodexLinks::toHtml(message, directory) + "</p>";
     };
     qsizetype first = 0;
     if (mode == Mode::Assistant) {

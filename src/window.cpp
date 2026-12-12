@@ -29,6 +29,7 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDesktopServices>
 #include <QDir>
 #include <QFileInfo>
 #include <QFormLayout>
@@ -280,9 +281,9 @@ Window::Window(const QString &initial)
         if (webRuntime->state() != WebRuntime::State::Ready)
             return;
         const auto queue = std::exchange(pendingWeb, {});
-        for (const auto &[browser, url] : queue)
-            if (browser && tabs->indexOf(browser) >= 0)
-                openWebPage(url, browser);
+        for (const auto &[source, url] : queue)
+            if (source)
+                openWebPage(url, source);
     });
 #endif
 #ifdef CHANDA_MEDIA_PLAYER
@@ -724,18 +725,21 @@ void Window::openWeb() {
     openWebPage({});
 }
 
-void Window::openWebPage(const QUrl &url, Browser *origin) {
+void Window::openWebPage(const QUrl &url, QWidget *source) {
     if (!extensionEnabled(Extension::Web))
         return;
-    if (origin && webRuntime->state() != WebRuntime::State::Ready) {
-        pendingWeb.erase(std::remove_if(pendingWeb.begin(), pendingWeb.end(), [origin](const auto &entry) {
-            return !entry.first || entry.first.data() == origin;
-        }), pendingWeb.end());
-        pendingWeb.append({origin, url});
-    }
-    webRuntime->start();
+    auto *origin = qobject_cast<Browser *>(source);
     if (origin && tabs->indexOf(origin) < 0)
         return;
+    webRuntime->start();
+    if (source && webRuntime->state() == WebRuntime::State::Installing) {
+        pendingWeb.erase(std::remove_if(pendingWeb.begin(), pendingWeb.end(), [origin](const auto &entry) {
+            return !entry.first || (origin && entry.first.data() == origin);
+        }), pendingWeb.end());
+        pendingWeb.append({source, url});
+        status(webRuntime->message());
+        return;
+    }
     auto *page = webRuntime->createPage(url, tabs, downloads, [this](QWidget *web, CodexSource source) {
         const auto browser = webTabs.value(web);
         openSourceCodex(web, std::move(source), browser ? browser->folder() : QDir::homePath());
@@ -752,6 +756,8 @@ void Window::openWebPage(const QUrl &url, Browser *origin) {
         origin->setParent(page);
     }
     webTabs.insert(page, origin);
+    if (!origin && source && tabs->indexOf(source) >= 0)
+        sourceOrigins.insert(page, source);
     const auto title = [this, page](const QString &text) {
         const auto i = tabs->indexOf(page);
         if (i >= 0) {
@@ -852,6 +858,10 @@ bool Window::openPdf(const QString &path, Browser *origin, int page) {
         return false;
     for (int i = 0; i < tabs->count(); ++i) {
         if (const auto *reader = qobject_cast<PdfTab *>(tabs->widget(i)); reader && QFileInfo(reader->path()) == file) {
+            if (origin) {
+                pdfOrigins.insert(tabs->widget(i), origin);
+                sourceOrigins.remove(tabs->widget(i));
+            }
             tabs->setCurrentIndex(i);
             return true;
         }
@@ -988,6 +998,7 @@ Browser *Window::addBrowser(const QString &path, const QJsonObject &state, const
 
 Codex *Window::addCodex(const QString &path, const QJsonObject &state, CodexSource source) {
     auto *codex = new Codex(path, state, tabs);
+    connectChatLinks(codex);
     if (!source.title.isEmpty())
         codex->setSource(std::move(source));
     connect(codex, &Codex::titleChanged, this,
@@ -1004,6 +1015,47 @@ Codex *Window::addCodex(const QString &path, const QJsonObject &state, CodexSour
     tabs->setCurrentIndex(tabs->addTab(codex, tabLabel("Кодекс · " +
         (name.isEmpty() ? (base.isEmpty() ? path : base) : name.left(56)))));
     return codex;
+}
+
+void Window::connectChatLinks(Codex *chat) {
+    connect(chat, &Codex::linkRequested, this, [this, chat](const QUrl &url, bool reveal) {
+        if (!url.isValid())
+            return;
+        if (!url.isLocalFile()) {
+            if ((url.scheme() != "https" && url.scheme() != "http") || url.host().isEmpty())
+                return;
+#ifdef CHANDA_WEB_BROWSER
+            if (extensionEnabled(Extension::Web)) {
+                openWebPage(url, chat);
+                return;
+            }
+#endif
+            if (!QDesktopServices::openUrl(url))
+                status("Не удалось открыть ссылку в браузере.");
+            return;
+        }
+
+        const QFileInfo file(url.toLocalFile());
+        const auto path = file.absoluteFilePath();
+        QWidget *page = nullptr;
+        if (!file.exists()) {
+            status("Путь не найден: " + QDir::toNativeSeparators(path));
+        } else if (reveal) {
+            page = addBrowser(file.absolutePath(), {}, path);
+        } else if (file.isDir() || file.suffix().compare("zip", Qt::CaseInsensitive) == 0) {
+            page = addBrowser(path);
+        } else if (openPdf(path)) {
+            page = tabs->currentWidget();
+        } else if (openMedia(path)) {
+            return;
+        } else if (Files::opensAsText(path)) {
+            page = addEditor(path, false);
+        } else if (!QDesktopServices::openUrl(url)) {
+            status("Не удалось открыть файл: " + QDir::toNativeSeparators(path));
+        }
+        if (page && tabs->indexOf(chat) >= 0)
+            sourceOrigins.insert(page, chat);
+    });
 }
 
 void Window::openCodex(const QString &path, const QString &thread) {
@@ -1074,6 +1126,7 @@ void Window::showAssistant() {
             return;
         }
         assistant = dialog;
+        connectChatLinks(dialog->findChild<Codex *>());
     }
     assistant->showChat();
 }
@@ -1095,8 +1148,10 @@ TextEditor *Window::addEditor(const QString &path, bool restoring, Browser *orig
         auto *editor = qobject_cast<TextEditor *>(tabs->widget(i));
         if (editor && editor->path() == filePath) {
             if (!restoring) {
-                if (origin)
+                if (origin) {
                     editorOrigins.insert(editor, origin);
+                    sourceOrigins.remove(editor);
+                }
                 tabs->setCurrentIndex(i);
                 editor->focusText();
             }

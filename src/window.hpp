@@ -47,6 +47,7 @@ protected:
 private:
     Browser *addBrowser(const QString &path, const QJsonObject &state = {}, const QString &selection = {});
     Codex *addCodex(const QString &path, const QJsonObject &state = {}, CodexSource source = {});
+    void connectChatLinks(Codex *chat);
     TextEditor *addEditor(const QString &path, bool restoring, Browser *origin = nullptr);
     void updateFavorites();
     void closeTab(int index);
@@ -62,7 +63,7 @@ private:
     bool ensureCodex();
 #ifdef CHANDA_WEB_BROWSER
     void openWeb();
-    void openWebPage(const QUrl &url, Browser *origin = nullptr);
+    void openWebPage(const QUrl &url, QWidget *source = nullptr);
 #endif
     void showCodexHistory();
     void showAssistant();
@@ -96,7 +97,7 @@ private:
     DownloadsTab *downloads = nullptr;
     QToolButton *webButton = nullptr;
     QHash<QWidget *, QPointer<Browser>> webTabs;
-    QList<QPair<QPointer<Browser>, QUrl>> pendingWeb;
+    QList<QPair<QPointer<QWidget>, QUrl>> pendingWeb;
 #endif
     QListWidget *favorites = nullptr;
     QHash<TextEditor *, QPointer<Browser>> editorOrigins;

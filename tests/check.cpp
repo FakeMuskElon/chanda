@@ -17,6 +17,7 @@
 #include <QClipboard>
 #include <QDropEvent>
 #include <QDialog>
+#include <QDesktopServices>
 #include <QDataStream>
 #include <QMimeData>
 #include <QToolButton>
@@ -216,6 +217,8 @@ int mockServer() {
 class Checks final : public QObject {
     Q_OBJECT
     QTemporaryDir tmp;
+    QUrl externalUrl;
+    Q_INVOKABLE void captureUrl(const QUrl &url) { externalUrl = url; }
 
     void submitSource(Codex *chat, const QString &capture) {
         QVERIFY(chat);
@@ -289,6 +292,84 @@ private slots:
         QVERIFY(!restored.findChild<QWidget *>("codexFileTree")->isVisibleTo(&restored));
         restored.findChild<QToolButton *>("codexTreeToggle")->click();
         QVERIFY(restored.findChild<QWidget *>("codexFileTree")->isVisibleTo(&restored));
+    }
+
+    void codexChatLinks() {
+        const QString subdir = tmp.filePath("Каталог ссылок");
+        QVERIFY(QDir().mkpath(subdir));
+        const QString file = QDir(subdir).filePath("текст (1).txt");
+        QVERIFY(put(file, "linked file"));
+        const QString web = "https://example.test/a_(b)?x=1&y=two";
+        const QString message = "[Документ](<Каталог ссылок/текст (1).txt:12>)\n"
+            "[Папка](Каталог ссылок)\n" + web + ".\n" + QUrl::fromLocalFile(file).toString(QUrl::FullyEncoded) +
+            "\n`" + QDir::toNativeSeparators(file) + "`\n[Недоступная схема](javascript:alert(1)) <b>текст</b>";
+        const QJsonObject tab{{"kind", "codex"}, {"folder", tmp.path()},
+                              {"messages", QJsonArray{QJsonObject{{"role", "Кодекс"}, {"text", message}}}}};
+        QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++");
+        prefs.setValue("tabs", QJsonDocument(QJsonArray{tab}).toJson());
+        prefs.setValue("extensions/codex/enabled", true);
+        prefs.setValue("web/enabled", false);
+        qputenv("LISTVA_CODEX_EXE", tmp.filePath("offline").toUtf8());
+        QDesktopServices::setUrlHandler("https", this, "captureUrl");
+        const auto cleanup = qScopeGuard([&] {
+            QDesktopServices::unsetUrlHandler("https");
+            qunsetenv("LISTVA_CODEX_EXE");
+            prefs.remove("tabs");
+            prefs.remove("web/enabled");
+            prefs.remove("extensions/codex/enabled");
+        });
+        Window window({});
+        window.show();
+        auto *tabs = window.findChild<QTabWidget *>("mainTabs");
+        auto *chat = qobject_cast<Codex *>(tabs->currentWidget());
+        QVERIFY(chat);
+        auto *log = chat->findChild<QTextBrowser *>("codexTranscript");
+        auto point = [log](const QString &label) {
+            QTextCursor cursor = log->document()->find(label);
+            cursor.setPosition(cursor.selectionStart() + 1);
+            return log->cursorRect(cursor).center();
+        };
+        QCOMPARE(QUrl(log->anchorAt(point("Документ"))).toLocalFile(), file);
+        QCOMPARE(QUrl(log->anchorAt(point(QDir::toNativeSeparators(file)))).toLocalFile(), file);
+        QCOMPARE(QUrl(log->anchorAt(point("file:///"))).toLocalFile(), file);
+        const auto label = log->document()->find("Документ");
+        const auto linkColor = [&](bool background) {
+            for (const auto &range : label.block().layout()->formats()) {
+                const int offset = label.selectionStart() - label.block().position();
+                if (range.start <= offset && offset < range.start + range.length)
+                    return (background ? range.format.background() : range.format.foreground()).color();
+            }
+            return QColor{};
+        };
+        QTest::mouseMove(log->viewport(), point("Документ"));
+        QTRY_COMPARE(linkColor(true), log->palette().highlight().color());
+        QTest::mouseMove(log->viewport(), point("Недоступная схема"));
+        QTRY_COMPARE(linkColor(false), log->palette().link().color());
+        auto palette = log->palette();
+        palette.setColor(QPalette::Link, QColor("#e6bc42"));
+        log->setPalette(palette);
+        QTRY_COMPARE(linkColor(false), palette.link().color());
+        QVERIFY(log->toPlainText().contains("<b>текст</b>"));
+        QVERIFY(log->anchorAt(point("Недоступная схема")).isEmpty());
+        QTest::mouseClick(log->viewport(), Qt::LeftButton, Qt::NoModifier, point(web));
+        QCOMPARE(externalUrl, QUrl(web));
+        QCOMPARE(tabs->currentWidget(), chat);
+        QTest::mouseClick(log->viewport(), Qt::LeftButton, Qt::NoModifier, point("Документ"));
+        auto *editor = qobject_cast<TextEditor *>(tabs->currentWidget());
+        QVERIFY(editor);
+        QCOMPARE(editor->path(), file);
+        tabs->tabCloseRequested(tabs->currentIndex());
+        QCOMPARE(tabs->currentWidget(), chat);
+        QVERIFY(triggerContextAction(log, point("Документ"), "Открыть директорию расположения"));
+        auto *folder = qobject_cast<Browser *>(tabs->currentWidget());
+        QVERIFY(folder);
+        QCOMPARE(folder->folder(), subdir);
+        QTRY_VERIFY(folder->state()["selected"].toArray().contains(file));
+        tabs->tabCloseRequested(tabs->currentIndex());
+        QTest::mouseClick(log->viewport(), Qt::LeftButton, Qt::NoModifier, point("Папка"));
+        folder = qobject_cast<Browser *>(tabs->currentWidget());
+        QVERIFY(folder);
+        QCOMPARE(folder->folder(), subdir);
     }
 
     void codexOpensAtLastMessage_data() {
@@ -1663,6 +1744,13 @@ frames = [
         QVERIFY(context.contains("Second page") && context.contains("WebEngine check"));
         QVERIFY(!context.contains("password-test") && !context.contains("hidden-test") && !context.contains("query-test"));
         QCOMPARE(items.last().toObject()["text"].toString(), "Вопрос по источнику");
+        auto *sourceChat = qobject_cast<Codex *>(tabs->currentWidget());
+        const int beforeLink = tabs->count();
+        sourceChat->linkRequested(QUrl(QString("http://127.0.0.1:%1/one").arg(server.serverPort())), false);
+        QCOMPARE(tabs->count(), beforeLink + 1);
+        QTRY_COMPARE_WITH_TIMEOUT(tabs->tabText(tabs->currentIndex()), "First page", 15000);
+        tabs->tabCloseRequested(tabs->currentIndex());
+        QCOMPARE(tabs->currentWidget(), sourceChat);
         tabs->tabCloseRequested(tabs->currentIndex());
         QCOMPARE(tabs->currentWidget(), converted);
         tabs->setCurrentWidget(tab);
