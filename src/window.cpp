@@ -148,7 +148,7 @@ Window::Window(const QString &initial)
     favoritePaths = settings.value("favorites").toStringList();
     resize(1240, 770);
     setMinimumSize(780, 500);
-    setWindowTitle("чанда");
+    setWindowTitle(QApplication::applicationDisplayName());
     auto *root = new QWidget(this);
     auto *frame = new QVBoxLayout(root);
     frame->setContentsMargins(11, 9, 11, 4);
@@ -564,7 +564,13 @@ void Window::openSettings() {
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
     buttons->button(QDialogButtonBox::Close)->setText("Закрыть");
-    box->addWidget(buttons);
+    auto *footer = new QHBoxLayout;
+    auto *version = new QLabel(QStringLiteral("Версия %1").arg(QApplication::applicationVersion()), dialog);
+    version->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    footer->addWidget(version);
+    footer->addStretch();
+    footer->addWidget(buttons);
+    box->addLayout(footer);
     connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
     connect(choice, &QComboBox::currentIndexChanged, this, [this, choice] {
         themeId = choice->currentData().toString();

@@ -17,8 +17,8 @@ int main(int argc, char **argv) {
     QApplication app(argc, argv);
     app.setOrganizationName("Listva");
     app.setApplicationName("Chanda");
-    app.setApplicationDisplayName("чанда");
     app.setApplicationVersion(CHANDA_VERSION);
+    app.setApplicationDisplayName(QStringLiteral("чанда %1").arg(app.applicationVersion()));
     app.setWindowIcon(QIcon(":/assets/chanda.png"));
 
     QTranslator qtText;
