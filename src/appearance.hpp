@@ -26,6 +26,7 @@ struct Theme {
 
 const std::array<Theme, 4> &themes();
 const Theme &theme(const QString &id);
+const Theme &themeForBackground(const QColor &background);
 SyntaxColors syntaxColors(const QColor &background);
 QIcon icon(Icon shape);
 void apply(const Theme &theme);

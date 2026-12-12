@@ -94,7 +94,8 @@ private:
     void setRunning(bool active);
     void updateControls();
     void checkAccount();
-    void setStatus(const QString &text);
+    void updateWorkStatus();
+    void setStatus(const QString &text, bool animate = false);
 
     const Mode mode;
     QString directory, thread, threadName, turn, loginId, preferredModel, preferredEffort, resumePath;
@@ -133,6 +134,7 @@ private:
     std::unique_ptr<QTemporaryDir> imageFiles;
     QPlainTextEdit *compose = nullptr, *activity = nullptr;
     QLabel *status = nullptr;
+    QWidget *activityIndicator = nullptr;
     QPushButton *connectButton = nullptr, *sendButton = nullptr, *stopButton = nullptr;
     QPushButton *historyButton = nullptr, *renameButton = nullptr;
 };

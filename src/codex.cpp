@@ -1,4 +1,5 @@
 #include "codex.hpp"
+#include "appearance.hpp"
 #include "codex_links.hpp"
 #include "codex_pins.hpp"
 #include "extension_package.hpp"
@@ -28,6 +29,7 @@
 #include <QListWidget>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QPainter>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSettings>
@@ -149,6 +151,74 @@ QString imageSummary(const QString &message, int count) {
     return message + (message.isEmpty() ? QString{} : QString("\n")) +
         QString("[Изображений: %1]").arg(count);
 }
+
+class CodexActivityIndicator final : public QWidget {
+public:
+    explicit CodexActivityIndicator(QWidget *parent) : QWidget(parent) {
+        setObjectName("codexActivityIndicator");
+        setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        timer.setInterval(420);
+        connect(&timer, &QTimer::timeout, this, [this] {
+            ++frame;
+            update();
+        });
+        hide();
+    }
+
+    QSize sizeHint() const override {
+        const int height = fontMetrics().height();
+        return {height * 2, height};
+    }
+
+protected:
+    void showEvent(QShowEvent *event) override {
+        QWidget::showEvent(event);
+        frame = 0;
+        timer.start();
+    }
+
+    void hideEvent(QHideEvent *event) override {
+        timer.stop();
+        QWidget::hideEvent(event);
+    }
+
+    void paintEvent(QPaintEvent *) override {
+        QPainter painter(this);
+        painter.scale(width() / 32.0, height() / 16.0);
+        const auto accent = palette().color(QPalette::Link);
+        const auto theme = QLatin1StringView(Appearance::themeForBackground(palette().color(QPalette::Base)).id);
+        if (theme == "norton") {
+            painter.setPen(accent);
+            painter.drawRect(QRectF(0.5, 3.5, 31, 9));
+            const int head = 2 + 5 * qAbs(int(frame % 10) - 5);
+            painter.fillRect(QRect(head, 5, 3, 6), accent);
+        } else if (theme == "matrix") {
+            constexpr QLatin1StringView bits("101100010011");
+            painter.setPen(QPen(accent, 1.5));
+            for (int i = 0; i < 4; ++i) {
+                painter.setOpacity(0.4 + i * 0.2);
+                const int x = i * 8 + 1;
+                if (bits.at((frame + i) % bits.size()) == '0') {
+                    painter.drawRect(QRect(x, 4, 5, 8));
+                } else {
+                    painter.drawLine(x, 6, x + 3, 4);
+                    painter.drawLine(x + 3, 4, x + 3, 12);
+                    painter.drawLine(x + 1, 12, x + 5, 12);
+                }
+            }
+        } else {
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(accent);
+            for (unsigned i = 0; i <= frame % 3; ++i)
+                painter.drawEllipse(QPointF(6 + 9 * i, 8), 2.5, 2.5);
+        }
+    }
+
+private:
+    QTimer timer{this};
+    unsigned frame = 0;
+};
 
 class PromptEdit final : public QPlainTextEdit {
 public:
@@ -402,6 +472,8 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
     vertical->setStretchFactor(1, 1);
     bodyLayout->addWidget(vertical, 1);
     auto *row = new QHBoxLayout;
+    activityIndicator = new CodexActivityIndicator(body);
+    row->addWidget(activityIndicator);
     status = new QLabel("Подключение к Codex…", body);
     status->setTextFormat(Qt::PlainText);
     status->setWordWrap(true);
@@ -1017,7 +1089,7 @@ void Codex::send() {
     render();
     setRunning(true);
     stopping = false;
-    setStatus("Codex готовит ответ…");
+    updateWorkStatus();
     auto settings = prefs();
     settings.setValue("codex/model", preferredModel);
     settings.setValue("codex/effort", preferredEffort);
@@ -1163,7 +1235,10 @@ void Codex::notification(const QString &method, const QJsonObject &data) {
             const auto command = text(item, "command");
             commandContext.insert(text(item, "id"), command);
             activity->appendPlainText(command);
-            setStatus("Codex выполняет команду…");
+            updateWorkStatus();
+        } else if (type == "commandExecution" && method == "item/completed") {
+            commandContext.remove(text(item, "id"));
+            updateWorkStatus();
         } else if (type == "fileChange" && method == "item/completed") {
             for (const auto change : item["changes"].toArray())
                 activity->appendPlainText("Изменён файл: " + text(change.toObject(), "path"));
@@ -1203,6 +1278,7 @@ void Codex::notification(const QString &method, const QJsonObject &data) {
         if (auto *dialog = requests.take(id.isString() ? id.toString() : QString::number(id.toInteger()))) {
             dialog->blockSignals(true);
             dialog->close();
+            updateWorkStatus();
         }
     } else if (method == "thread/name/updated") {
         const auto name = text(data, "threadName");
@@ -1216,6 +1292,7 @@ void Codex::serverRequest(const QString &method, const QJsonObject &p, const QJs
         requests.insert(id.isString() ? id.toString() : QString::number(id.toInteger()), dialog);
         connect(dialog, &QDialog::finished, this, [this, id] {
             requests.remove(id.isString() ? id.toString() : QString::number(id.toInteger()));
+            updateWorkStatus();
         });
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->show();
@@ -1252,6 +1329,7 @@ void Codex::serverRequest(const QString &method, const QJsonObject &p, const QJs
             reply({{"answers", answers}});
         });
         dialog->resize(520, dialog->sizeHint().height());
+        setStatus("Codex ждёт ответа.");
         track(dialog);
         return;
     }
@@ -1686,8 +1764,14 @@ void Codex::updateControls() {
         removeSource->setEnabled(!running);
 }
 
-void Codex::setStatus(const QString &message) {
+void Codex::updateWorkStatus() {
+    if (running && !stopping && requests.isEmpty())
+        setStatus(commandContext.isEmpty() ? "Codex думает" : "Codex выполняет команду", true);
+}
+
+void Codex::setStatus(const QString &message, bool animate) {
     status->setText(message);
+    activityIndicator->setVisible(animate);
     if (history && !ready) {
         history->loading = false;
         history->status->setText(message);

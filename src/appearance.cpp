@@ -178,17 +178,18 @@ const Theme &theme(const QString &id) {
     return themes().at(1);
 }
 
+const Theme &themeForBackground(const QColor &background) {
+    for (const auto &candidate : themes())
+        if (background == QColor(candidate.surface))
+            return candidate;
+    return themes().at(qGray(background.rgb()) < 128 ? 1 : 0);
+}
+
 SyntaxColors syntaxColors(const QColor &background) {
-    const Theme *matching = &themes().at(qGray(background.rgb()) < 128 ? 1 : 0);
-    for (const auto &candidate : themes()) {
-        if (background == QColor(candidate.surface)) {
-            matching = &candidate;
-            break;
-        }
-    }
+    const auto &matching = themeForBackground(background);
     SyntaxColors colors;
     for (size_t i = 0; i < colors.size(); ++i)
-        colors[i] = QColor(matching->syntax[i]);
+        colors[i] = QColor(matching.syntax[i]);
     return colors;
 }
 

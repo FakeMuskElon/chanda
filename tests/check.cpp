@@ -1,3 +1,4 @@
+#include "appearance.hpp"
 #include "assistant.hpp"
 #include "assistant_mascot.hpp"
 #include "bentwire_character.hpp"
@@ -99,6 +100,7 @@ int mockServer() {
         std::cout << QJsonDocument(obj).toJson(QJsonDocument::Compact).constData() << std::endl;
     };
     const bool assistant = QDir::current().dirName() == "assistant-fixture";
+    const bool holdTurn = QDir::current().dirName() == "indicator-fixture";
     const auto rollout = QDir::current().filePath("mock-rollout.jsonl");
     const auto sourceCapture = qEnvironmentVariable("CHANDA_TEST_CONTEXT_CAPTURE");
     QString threadName;
@@ -159,7 +161,9 @@ int mockServer() {
             sourceInstructions = params["developerInstructions"].toString().contains("недоверенные исходные материалы");
             result["thread"] = QJsonObject{{"id", assistant ? "assistant-thread" : "fixture-thread"}};
         }
-        if (method == "turn/start" && assistant) {
+        if (method == "turn/start" && holdTurn) {
+            result["turn"] = QJsonObject{{"id", "fixture-turn"}};
+        } else if (method == "turn/start" && assistant) {
             const auto content = params["input"].toArray();
             if (params["threadId"] != "assistant-thread" || content.size() != 1 ||
                     !content.first().toObject()["text"].toString().startsWith("Вопрос"))
@@ -203,7 +207,9 @@ int mockServer() {
             params["threadId"] = assistant ? "assistant-thread" : "fixture-thread";
             emitPacket({{"method", event}, {"params", params}});
         };
-        if (method == "turn/start") {
+        if (holdTurn && method == "turn/interrupt") {
+            notify("turn/completed", {{"turn", QJsonObject{{"id", "fixture-turn"}, {"status", "interrupted"}}}});
+        } else if (method == "turn/start" && !holdTurn) {
             notify("item/agentMessage/delta", {{"itemId", "a"}, {"delta", "Проверка"}});
             notify("item/completed", {{"item", QJsonObject{{"type", "agentMessage"}, {"id", "a"},
                                                             {"text", "Проверка связи"}}}});
@@ -1227,6 +1233,49 @@ private slots:
         prefs.remove("toolbar");
         prefs.remove("navigationVisible");
     }
+    void codexThinkingIndicator() {
+        const auto folder = tmp.filePath("indicator-fixture");
+        QVERIFY(QDir().mkpath(folder));
+        qputenv("LISTVA_CODEX_EXE", QApplication::applicationFilePath().toUtf8());
+        const auto &previousTheme = Appearance::themeForBackground(qApp->palette().color(QPalette::Base));
+        const auto cleanup = qScopeGuard([&] {
+            qunsetenv("LISTVA_CODEX_EXE");
+            Appearance::apply(previousTheme);
+        });
+        Codex chat(folder, {});
+        chat.show();
+        chat.activate();
+        auto *indicator = chat.findChild<QWidget *>("codexActivityIndicator");
+        QVERIFY(indicator && !indicator->isVisible());
+        auto *timer = indicator->findChild<QTimer *>();
+        QVERIFY(timer && !timer->isActive());
+        QTRY_COMPARE(chat.currentStatus(), "Codex готов.");
+        auto *input = chat.findChild<QPlainTextEdit *>("codexInput");
+        input->setPlainText("Вопрос");
+        QTest::keyClick(input, Qt::Key_Return);
+        QTRY_COMPARE(chat.currentStatus(), "Codex думает");
+        QVERIFY(indicator->isVisible() && timer->isActive());
+        for (const auto *id : {"light", "dark", "norton", "matrix"}) {
+            Appearance::apply(Appearance::theme(id));
+            QCoreApplication::processEvents();
+            const auto first = indicator->grab().toImage();
+            QTRY_VERIFY_WITH_TIMEOUT(indicator->grab().toImage() != first, 2500);
+            QCOMPARE(chat.currentStatus(), "Codex думает");
+        }
+        chat.hide();
+        QVERIFY(!timer->isActive());
+        chat.show();
+        QVERIFY(timer->isActive());
+        QPushButton *stop = nullptr;
+        for (auto *button : chat.findChildren<QPushButton *>())
+            if (button->text() == "Остановить")
+                stop = button;
+        QVERIFY(stop && stop->isEnabled());
+        stop->click();
+        QVERIFY(!indicator->isVisible() && !timer->isActive());
+        QTRY_COMPARE(chat.currentStatus(), "Запрос остановлен.");
+    }
+
     void chat() {
         qputenv("LISTVA_CODEX_EXE", QApplication::applicationFilePath().toUtf8());
         Codex chat(tmp.path(), {});
