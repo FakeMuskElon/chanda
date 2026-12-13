@@ -101,6 +101,10 @@ int mockServer() {
     };
     const bool assistant = QDir::current().dirName() == "assistant-fixture";
     const bool holdTurn = QDir::current().dirName() == "indicator-fixture";
+    const bool followups = QDir::current().dirName() == "followup-fixture";
+    int turnNumber = 0;
+    QString activeTurn;
+    QJsonArray calls;
     const bool imageFixture = QDir::current().dirName() == "generated-image-fixture";
     const auto imageItems = [](bool history) {
         const auto path = QDir::current().filePath("рисунок (1).png");
@@ -135,6 +139,44 @@ int mockServer() {
         const auto method = packet["method"].toString();
         const auto params = packet["params"].toObject();
         QJsonObject result;
+        if (followups && method.startsWith("turn/")) {
+            const auto input = params["input"].toArray();
+            const auto prompt = input.at(0).toObject()["text"].toString();
+            if (method == "turn/start" && !activeTurn.isEmpty())
+                return 12;
+            if (method == "turn/steer" && (activeTurn.isEmpty() || params["expectedTurnId"] != activeTurn))
+                return 13;
+            if (params["threadId"] != "fixture-thread")
+                return 14;
+            if (input.size() > 1) {
+                const auto image = input.last().toObject();
+                const auto url = image["url"].toString();
+                const auto png = method == "turn/start" ? get(image["path"].toString()) :
+                    QByteArray::fromBase64(url.section(',', 1).toLatin1());
+                if (QImage::fromData(png).size() != QSize(40, 20))
+                    return 15;
+            }
+            calls.append(method + " " + prompt);
+            if (!put("calls.json", QJsonDocument(calls).toJson()))
+                return 16;
+            if (prompt == "reject") {
+                emitPacket({{"id", id}, {"error", QJsonObject{{"code", -32000}, {"message", "Fixture rejection"}}}});
+                continue;
+            }
+            if (method == "turn/start") {
+                activeTurn = QString::number(++turnNumber);
+                result["turn"] = QJsonObject{{"id", activeTurn}};
+            } else if (method == "turn/steer") {
+                result["turnId"] = activeTurn;
+            }
+            emitPacket({{"id", id}, {"result", result}});
+            if (prompt == "finish" || prompt == "automatic" || method == "turn/interrupt") {
+                const QJsonObject finished{{"id", activeTurn}, {"status", method == "turn/interrupt" ? "interrupted" : "completed"}};
+                emitPacket({{"method", "turn/completed"}, {"params", QJsonObject{{"threadId", "fixture-thread"}, {"turn", finished}}}});
+                activeTurn.clear();
+            }
+            continue;
+        }
         if (method == "initialized")
             continue;
         if (method == "account/read")
@@ -1273,6 +1315,120 @@ private slots:
         prefs.remove("toolbar");
         prefs.remove("navigationVisible");
     }
+    void codexFollowupsAndClose() {
+        const QDir folder(tmp.filePath("followup-fixture"));
+        QVERIFY(folder.mkpath("."));
+        qputenv("LISTVA_CODEX_EXE", QApplication::applicationFilePath().toUtf8());
+        QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++");
+        const auto enabled = prefs.value("extensions/codex/enabled");
+        const auto oldTabs = prefs.value("tabs");
+        prefs.setValue("extensions/codex/enabled", true);
+        const auto cleanup = qScopeGuard([&] {
+            prefs.setValue("extensions/codex/enabled", enabled);
+            prefs.setValue("tabs", oldTabs);
+            qunsetenv("LISTVA_CODEX_EXE");
+        });
+        Window window(folder.path());
+        window.show();
+        window.openCodex(folder.path());
+        auto *tabs = window.findChild<QTabWidget *>("mainTabs");
+        auto *chat = qobject_cast<Codex *>(tabs->currentWidget());
+        QVERIFY(chat);
+        auto *input = chat->findChild<QPlainTextEdit *>("codexInput");
+        auto *steer = chat->findChild<QPushButton *>("codexSteer");
+        auto *queue = chat->findChild<QToolButton *>("codexQueue");
+        QVERIFY(input && steer && queue);
+        QTRY_COMPARE(chat->currentStatus(), "Codex готов.");
+        const auto send = [&](const QString &prompt, Qt::KeyboardModifiers keys = Qt::NoModifier) {
+            input->setPlainText(prompt);
+            QTest::keyClick(input, Qt::Key_Return, keys);
+        };
+        const auto calls = [&] { return QJsonDocument::fromJson(get(folder.filePath("calls.json"))).array(); };
+        send("first");
+        QTRY_VERIFY(steer->isEnabled());
+        QImage screenshot(40, 20, QImage::Format_RGB32);
+        screenshot.fill(Qt::blue);
+        QApplication::clipboard()->setImage(screenshot);
+        input->paste();
+        send("automatic");
+        send("third");
+        QCOMPARE(chat->state()["queuedPrompts"].toArray().size(), 2);
+        QVERIFY(queue->isVisible());
+        QCOMPARE(calls(), QJsonArray{"turn/start first"});
+
+        input->paste();
+        send("reject", Qt::ControlModifier);
+        QTRY_VERIFY(chat->currentStatus().contains("Fixture rejection"));
+        QCOMPARE(input->toPlainText(), "reject");
+        QCOMPARE(chat->state()["draftImages"].toArray().size(), 1);
+        input->setPlainText("clarification");
+        steer->click();
+        QTRY_VERIFY(input->toPlainText().isEmpty());
+        QVERIFY(chat->isWorking());
+        QCOMPARE(chat->state()["messages"].toArray().last().toObject()["prompt"].toString(), "clarification");
+
+        const auto answerClose = [&](const QString &answer, int activeChats) {
+            bool shown = false;
+            QTimer respond;
+            respond.setSingleShot(true);
+            connect(&respond, &QTimer::timeout, &window, [&] {
+                auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+                if (!box)
+                    return;
+                shown = box->defaultButton() && box->defaultButton()->text() == "Остаться" &&
+                        box->text().contains(QString("чатов: %1.").arg(activeChats));
+                for (auto *button : box->buttons())
+                    if (button->text() == answer) {
+                        button->click();
+                        return;
+                    }
+                box->reject();
+            });
+            respond.start(0);
+            const bool closed = window.close();
+            return shown && closed == (answer == "Прервать и выйти");
+        };
+        tabs->setCurrentIndex(0);
+        QVERIFY(tabs->currentWidget() != chat);
+        QVERIFY(answerClose("Остаться", 1));
+        QVERIFY(window.isVisible() && chat->isWorking());
+        tabs->setCurrentWidget(chat);
+        send("finish", Qt::ControlModifier);
+        QTRY_VERIFY(steer->isEnabled() && chat->state()["queuedPrompts"].toArray().isEmpty());
+        const QJsonArray expected{"turn/start first", "turn/steer reject", "turn/steer clarification",
+                                  "turn/steer finish", "turn/start automatic", "turn/start third"};
+        QCOMPARE(calls(), expected);
+        send("after stop");
+        auto *stop = chat->findChild<QPushButton *>("codexStop");
+        QVERIFY(stop && stop->isEnabled());
+        stop->click();
+        QTRY_VERIFY(!chat->isWorking());
+        QCOMPARE(chat->state()["queuedPrompts"].toArray().size(), 1);
+        const auto saved = chat->state();
+        Codex restored(folder.path(), saved);
+        QCOMPARE(restored.state()["queuedPrompts"], saved["queuedPrompts"]);
+        QVERIFY(!restored.isWorking());
+        input->setPlainText("unfinished draft");
+        auto *menu = queue->menu();
+        menu->aboutToShow();
+        QCOMPARE(menu->actions().first()->text(), "Продолжить очередь");
+        menu->actions().first()->trigger();
+        QTRY_VERIFY(chat->state()["queuedPrompts"].toArray().isEmpty());
+        QCOMPARE(calls().last().toString(), "turn/start after stop");
+        QCOMPARE(input->toPlainText(), "unfinished draft");
+        AssistantDialog helper(folder.path(), &window);
+        QVERIFY(helper.error().isEmpty());
+        auto *assistantChat = helper.findChild<Codex *>();
+        assistantChat->activate();
+        QTRY_COMPARE(assistantChat->currentStatus(), "Codex готов.");
+        auto *assistantInput = assistantChat->findChild<QPlainTextEdit *>("codexInput");
+        assistantInput->setPlainText("background");
+        QTest::keyClick(assistantInput, Qt::Key_Return);
+        QTRY_VERIFY(assistantChat->findChild<QPushButton *>("codexSteer")->isEnabled());
+        QVERIFY(helper.isHidden());
+        QVERIFY(answerClose("Прервать и выйти", 2));
+    }
+
     void codexGeneratedImages() {
         const QDir folder(tmp.filePath("generated-image-fixture"));
         QVERIFY(folder.mkpath("."));

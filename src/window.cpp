@@ -39,6 +39,7 @@
 #include <QJsonDocument>
 #include <QLabel>
 #include <QMenu>
+#include <QMessageBox>
 #include <QPainter>
 #include <QStandardPaths>
 #include <functional>
@@ -1351,6 +1352,22 @@ void Window::closeEvent(QCloseEvent *event) {
         }
     }
     tabs->setCurrentWidget(active);
+    const auto chats = findChildren<Codex *>();
+    const auto working = std::count_if(chats.cbegin(), chats.cend(), [](const Codex *chat) { return chat->isWorking(); });
+    if (working) {
+        QMessageBox warning(QMessageBox::Warning, "Закрыть чанду?",
+                            QString("Codex ещё работает. Активных чатов: %1. При выходе работа прервётся.").arg(working),
+                            QMessageBox::NoButton, this);
+        auto *stay = warning.addButton("Остаться", QMessageBox::RejectRole);
+        auto *quit = warning.addButton("Прервать и выйти", QMessageBox::DestructiveRole);
+        warning.setDefaultButton(stay);
+        warning.setEscapeButton(stay);
+        warning.exec();
+        if (warning.clickedButton() != quit) {
+            event->ignore();
+            return;
+        }
+    }
     if (assistant)
         assistant->dismiss();
     save();

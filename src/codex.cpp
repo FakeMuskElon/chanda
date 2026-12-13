@@ -44,6 +44,7 @@
 #include <QScopeGuard>
 #include <QTreeView>
 #include <QUrl>
+#include <QUuid>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <utility>
@@ -152,6 +153,27 @@ QString imageSummary(const QString &message, int count) {
         return message;
     return message + (message.isEmpty() ? QString{} : QString("\n")) +
         QString("[Изображений: %1]").arg(count);
+}
+
+QJsonArray encodeImages(const QList<QByteArray> &images) {
+    QJsonArray encoded;
+    for (const auto &png : images)
+        encoded.append(QString::fromLatin1(png.toBase64()));
+    return encoded;
+}
+
+QList<QByteArray> decodeImages(const QJsonArray &encoded) {
+    QList<QByteArray> images;
+    qsizetype bytes = 0;
+    for (const auto item : encoded) {
+        auto png = QByteArray::fromBase64(item.toString().toLatin1());
+        bytes += png.size();
+        if (bytes > maxAttachmentBytes || images.size() == maxAttachments)
+            break;
+        if (png.startsWith("\x89PNG\r\n\x1a\n"))
+            images.append(std::move(png));
+    }
+    return images;
 }
 
 class CodexActivityIndicator final : public QWidget {
@@ -400,7 +422,7 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
     for (int col = 1; col < 4; ++col)
         tree->hideColumn(col);
     connect(tree, &QTreeView::doubleClicked, this, [this, fs](const QModelIndex &index) {
-        if (fs->isDir(index))
+        if (fs->isDir(index) || steering)
             return;
         const QString path = QDir(directory).relativeFilePath(fs->filePath(index));
         auto cursor = compose->textCursor();
@@ -490,6 +512,38 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
         row->addWidget(work);
     }
     bodyLayout->addLayout(row);
+    queue = saved["queuedPrompts"].toArray();
+    queueButton = new QToolButton(body);
+    queueButton->setObjectName("codexQueue");
+    queueButton->setPopupMode(QToolButton::InstantPopup);
+    auto *queueMenu = new QMenu(queueButton);
+    queueButton->setMenu(queueMenu);
+    connect(queueMenu, &QMenu::aboutToShow, this, [this, queueMenu] {
+        queueMenu->clear();
+        if (!running) {
+            auto *resume = queueMenu->addAction("Продолжить очередь", this, &Codex::sendNext);
+            resume->setEnabled(sendButton->isEnabled());
+            queueMenu->addSeparator();
+        }
+        auto *remove = queueMenu->addMenu("Убрать из очереди");
+        for (qsizetype i = 0; i < queue.size(); ++i) {
+            const auto entry = queue.at(i).toObject();
+            const auto title = imageSummary(text(entry, "prompt"), entry["images"].toArray().size()).simplified();
+            auto *action = remove->addAction(QString("%1. %2").arg(i + 1).arg(title.left(72).replace('&', "&&")));
+            action->setEnabled(i != 0 || !startingQueued);
+            connect(action, &QAction::triggered, this, [this, id = entry["id"]] {
+                for (qsizetype j = startingQueued ? 1 : 0; j < queue.size(); ++j) {
+                    if (queue.at(j).toObject()["id"] == id) {
+                        queue.removeAt(j);
+                        updateControls();
+                        emit stateChanged();
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    bodyLayout->addWidget(queueButton, 0, Qt::AlignLeft);
     sourceBar = new QWidget(body);
     sourceBar->setObjectName("codexSource");
     auto *sourceLayout = new QHBoxLayout(sourceBar);
@@ -528,22 +582,19 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
     attachmentTray->setObjectName("codexAttachments");
     auto *attachmentLayout = new QHBoxLayout(attachmentTray);
     attachmentLayout->setContentsMargins(0, 0, 0, 0);
-    qsizetype bytes = 0;
-    for (const auto item : saved["draftImages"].toArray()) {
-        auto png = QByteArray::fromBase64(item.toString().toLatin1());
-        bytes += png.size();
-        if (bytes > maxAttachmentBytes || attachments.size() == maxAttachments)
-            break;
-        if (png.startsWith("\x89PNG\r\n\x1a\n"))
-            attachments.append(std::move(png));
-    }
+    attachments = decodeImages(saved["draftImages"].toArray());
     updateAttachments();
     bodyLayout->addWidget(attachmentTray);
     auto *actions = new QHBoxLayout;
     sendButton = new QPushButton("Отправить", body);
+    steerButton = new QPushButton("Уточнить", body);
+    steerButton->setObjectName("codexSteer");
+    steerButton->setToolTip("Добавить к текущему запросу · Ctrl+Enter");
     stopButton = new QPushButton("Остановить", body);
+    stopButton->setObjectName("codexStop");
     actions->addStretch();
     actions->addWidget(stopButton);
+    actions->addWidget(steerButton);
     actions->addWidget(sendButton);
     bodyLayout->addLayout(actions);
     panes->setStretchFactor(0, 0);
@@ -580,7 +631,8 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
     }
     historyPosition = sent.size();
 
-    connect(sendButton, &QPushButton::clicked, this, &Codex::send);
+    connect(sendButton, &QPushButton::clicked, this, [this] { send(); });
+    connect(steerButton, &QPushButton::clicked, this, [this] { send(true); });
     connect(stopButton, &QPushButton::clicked, this, &Codex::stop);
     connect(connectButton, &QPushButton::clicked, this, [this] {
         if (!loginId.isEmpty()) {
@@ -660,6 +712,7 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
             CloseHandle(std::exchange(jobHandle, nullptr));
 #endif
         started = ready = stopping = authorized = resumed = reading = renaming = false;
+        steering = continueAfterSteer = false;
         pendingJump = {};
         setRunning(false);
         turn.clear();
@@ -715,11 +768,9 @@ QJsonObject Codex::state() const {
     auto history = transcript;
     if (!currentText.isEmpty())
         history.append(QJsonObject{{"role", "Кодекс"}, {"text", currentText}, {"itemId", currentItem}});
-    QJsonArray draftImages;
-    for (const auto &png : attachments)
-        draftImages.append(QString::fromLatin1(png.toBase64()));
     return {{"kind", "codex"}, {"folder", directory}, {"thread", thread}, {"name", threadName},
-        {"draft", compose->toPlainText()}, {"draftImages", draftImages}, {"messages", history},
+        {"draft", compose->toPlainText()}, {"draftImages", encodeImages(attachments)}, {"messages", history},
+        {"queuedPrompts", queue},
         {"model", preferredModel}, {"effort", preferredEffort},
         {"treeVisible", !panes->widget(0)->isHidden() && (!pins || !pins->isVisibleTo(panes))},
         {"pinsVisible", pins && pins->isVisibleTo(panes)},
@@ -731,8 +782,10 @@ bool Codex::eventFilter(QObject *watched, QEvent *event) {
     if (watched != compose || event->type() != QEvent::KeyPress)
         return QWidget::eventFilter(watched, event);
     auto *key = static_cast<QKeyEvent *>(event);
+    if (steering)
+        return QWidget::eventFilter(watched, event);
     if ((key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) && !(key->modifiers() & Qt::ShiftModifier)) {
-        send();
+        send(running && key->modifiers().testFlag(Qt::ControlModifier));
         return true;
     }
     if (sent.isEmpty() || key->modifiers() != Qt::NoModifier || (key->key() != Qt::Key_Up && key->key() != Qt::Key_Down))
@@ -908,6 +961,8 @@ void Codex::packet(const QJsonObject &data) {
 }
 
 bool Codex::attachImages(const QMimeData &data) {
+    if (steering)
+        return true;
     if (data.hasImage()) {
         const QVariant value = data.imageData();
         auto image = qvariant_cast<QImage>(value);
@@ -1028,16 +1083,92 @@ void Codex::clearSource() {
         sourceConversation = false;
 }
 
-void Codex::send() {
-    if (!authorized || running || reading || contextMismatch || !QFileInfo(directory).isDir())
+bool Codex::canSubmit() const {
+    return authorized && !reading && !steering && !contextMismatch && QFileInfo(directory).isDir();
+}
+
+void Codex::send(bool clarify) {
+    if (!canSubmit())
         return;
     const auto message = compose->toPlainText();
     if (message.trimmed().isEmpty() && attachments.isEmpty())
         return;
+    if (clarify) {
+        if (steerButton->isEnabled() && running)
+            steer(message);
+    } else if (running || !queue.isEmpty()) {
+        queue.append(QJsonObject{{"id", QUuid::createUuid().toString(QUuid::WithoutBraces)},
+                                 {"prompt", message}, {"images", encodeImages(attachments)}});
+        clearDraft();
+        updateControls();
+    } else {
+        beginPrompt(message, attachments, false);
+    }
+}
+
+void Codex::clearDraft() {
+    compose->clear();
+    attachments.clear();
+    updateAttachments();
+    historyPosition = sent.size();
+}
+
+void Codex::recordPrompt(const QString &message, const QString &shown) {
+    if (!message.trimmed().isEmpty())
+        sent.append(message);
+    historyPosition = sent.size();
+    transcript.append(QJsonObject{{"role", "Вы"}, {"text", shown}, {"prompt", message}});
+    render();
+}
+
+void Codex::steer(const QString &message) {
     QJsonArray content;
-    const bool withSource = pendingSource.has_value();
-    auto images = attachments;
-    if (const auto &source = pendingSource; source) {
+    if (!message.trimmed().isEmpty())
+        content.append(QJsonObject{{"type", "text"}, {"text", message}});
+    for (const auto &png : std::as_const(attachments))
+        content.append(QJsonObject{{"type", "image"}, {"url", "data:image/png;base64," + QString::fromLatin1(png.toBase64())}});
+    const auto shown = imageSummary(message, attachments.size());
+    const auto expected = turn;
+    steering = true;
+    updateControls();
+    request("turn/steer", {{"threadId", thread}, {"expectedTurnId", expected}, {"input", content}},
+        [this, expected, message, shown](const QJsonObject &reply, const QString &error) {
+            steering = false;
+            const bool advance = std::exchange(continueAfterSteer, false);
+            if (!error.isEmpty() || text(reply, "turnId") != expected) {
+                setStatus("Уточнение осталось в поле ввода. " +
+                          (error.isEmpty() ? QString("Текущий запрос уже сменился.") : error));
+                return;
+            }
+            clearDraft();
+            recordPrompt(message, shown);
+            updateControls();
+            updateWorkStatus();
+            if (advance)
+                sendNext();
+        });
+}
+
+void Codex::sendNext() {
+    if (queue.isEmpty() || running || !canSubmit())
+        return;
+    const auto next = queue.first().toObject();
+    beginPrompt(text(next, "prompt"), decodeImages(next["images"].toArray()), true);
+}
+
+void Codex::acceptQueued() {
+    if (!std::exchange(startingQueued, false))
+        return;
+    const auto next = queue.takeAt(0).toObject();
+    const auto message = text(next, "prompt");
+    recordPrompt(message, imageSummary(message, next["images"].toArray().size()));
+}
+
+void Codex::beginPrompt(const QString &message, QList<QByteArray> images, bool fromQueue) {
+    QJsonArray content;
+    const bool withSource = !fromQueue && pendingSource.has_value();
+    if (withSource) {
+        const auto &source = pendingSource;
         const QJsonObject data{{"source", source->title}, {"location", source->location},
                                {"note", source->note}, {"text", source->text}};
         content.append(QJsonObject{{"type", "text"}, {"text", sourceMarker + QString::fromUtf8(
@@ -1081,17 +1212,15 @@ void Codex::send() {
     auto shown = imageSummary(message, images.size());
     if (withSource)
         shown += "\n[Контекст · " + pendingSource->title.left(180) + ']';
-    compose->clear();
-    attachments.clear();
-    updateAttachments();
-    if (!message.trimmed().isEmpty())
-        sent.append(message);
-    historyPosition = sent.size();
+    ++submission;
+    startingQueued = fromQueue;
+    setRunning(true);
+    if (!fromQueue) {
+        clearDraft();
+        recordPrompt(message, shown);
+    }
     activity->clear();
     commandContext.clear();
-    transcript.append(QJsonObject{{"role", "Вы"}, {"text", shown}, {"prompt", message}});
-    render();
-    setRunning(true);
     stopping = false;
     updateWorkStatus();
     auto settings = prefs();
@@ -1172,7 +1301,9 @@ void Codex::startTurn(const QJsonArray &content, bool withSource) {
         params["model"] = preferredModel;
     if (!preferredEffort.isEmpty())
         params["effort"] = preferredEffort;
-    request("turn/start", params, [this, withSource](const QJsonObject &reply, const QString &error) {
+    request("turn/start", params, [this, withSource, serial = submission](const QJsonObject &reply, const QString &error) {
+        if (!running || serial != submission)
+            return;
         if (!error.isEmpty()) {
             imageFiles.reset();
             stopping = false;
@@ -1182,24 +1313,26 @@ void Codex::startTurn(const QJsonArray &content, bool withSource) {
         }
         if (withSource)
             clearSource();
-        if (running) {
-            turn = text(reply["turn"].toObject(), "id");
-            if (stopping)
-                stop();
-        }
+        turn = text(reply["turn"].toObject(), "id");
+        acceptQueued();
+        updateControls();
+        if (stopping)
+            stop();
     });
 }
 
 void Codex::stop() {
-    if (!running)
+    if (!running || interruptPending)
         return;
     stopping = true;
     setStatus("Остановка…");
     if (turn.isEmpty())
         return;
+    interruptPending = true;
     request("turn/interrupt", {{"threadId", thread}, {"turnId", turn}},
-        [this](const QJsonObject &, const QString &error) {
-            if (!error.isEmpty() && running) {
+        [this, serial = submission](const QJsonObject &, const QString &error) {
+            if (!error.isEmpty() && running && serial == submission) {
+                interruptPending = false;
                 stopping = false;
                 setStatus(error);
             }
@@ -1257,6 +1390,12 @@ void Codex::notification(const QString &method, const QJsonObject &data) {
         cursor.insertText(text(data, "delta"));
         activity->setTextCursor(cursor);
     } else if (method == "turn/completed") {
+        const auto completed = data["turn"].toObject();
+        if (!running || text(completed, "id") != turn || turn.isEmpty())
+            return;
+        const auto outcome = text(completed, "status");
+        const bool advance = outcome == "completed" && !stopping && !queue.isEmpty();
+        acceptQueued();
         if (!currentText.isEmpty())
             addReply(std::exchange(currentText, QString{}), currentItem);
         currentItem.clear();
@@ -1264,8 +1403,6 @@ void Codex::notification(const QString &method, const QJsonObject &data) {
         imageFiles.reset();
         stopping = false;
         setRunning(false);
-        const auto completed = data["turn"].toObject();
-        const auto outcome = text(completed, "status");
         setStatus(outcome == "interrupted" ? "Запрос остановлен." :
                     outcome == "failed" ? "Ответ не завершён. " + errorText(completed) : "Codex готов.");
         if (mode == Mode::Assistant && !thread.isEmpty()) {
@@ -1277,8 +1414,18 @@ void Codex::notification(const QString &method, const QJsonObject &data) {
                         emit rolloutAvailable(path);
                 });
         }
+        if (advance) {
+            if (steering)
+                continueAfterSteer = true;
+            else
+                sendNext();
+        }
     } else if (method == "turn/started" && running) {
         turn = text(data["turn"].toObject(), "id");
+        acceptQueued();
+        updateControls();
+        if (stopping)
+            stop();
     } else if (method == "serverRequest/resolved") {
         const auto id = data["requestId"];
         if (auto *dialog = requests.take(id.isString() ? id.toString() : QString::number(id.toInteger()))) {
@@ -1785,6 +1932,10 @@ void Codex::render() {
 }
 
 void Codex::setRunning(bool active) {
+    if (!active) {
+        startingQueued = false;
+        interruptPending = false;
+    }
     if (running == active)
         return;
     running = active;
@@ -1796,7 +1947,22 @@ void Codex::updateControls() {
     connectButton->setEnabled(!started || ready);
     connectButton->setText(!loginId.isEmpty() ? "Отменить вход" :
                            ready ? "Войти через ChatGPT" : "Подключить");
-    sendButton->setEnabled(authorized && !running && !reading && !contextMismatch && QFileInfo(directory).isDir());
+    const bool canSend = canSubmit();
+    const bool enqueue = running || !queue.isEmpty();
+    sendButton->setText(enqueue ? "В очередь" : "Отправить");
+    sendButton->setToolTip(enqueue ? "Добавить следующий запрос · Enter" : "Отправить запрос · Enter");
+    sendButton->setEnabled(canSend);
+    steerButton->setVisible(running);
+    steerButton->setEnabled(canSend && running && !stopping && !turn.isEmpty());
+    compose->setReadOnly(steering);
+    attachmentTray->setEnabled(!steering);
+    queueButton->setVisible(!queue.isEmpty());
+    queueButton->setText((running ? QString("В очереди: %1") : QString("Очередь на паузе: %1")).arg(queue.size()));
+    if (!queue.isEmpty()) {
+        const auto next = queue.first().toObject();
+        queueButton->setToolTip("Следующий запрос: " +
+            imageSummary(text(next, "prompt"), next["images"].toArray().size()).simplified().left(160));
+    }
     stopButton->setEnabled(running && !stopping);
     if (mode == Mode::Assistant) {
         stopButton->setVisible(running);

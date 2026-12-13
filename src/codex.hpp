@@ -38,6 +38,7 @@ public:
     QString folder() const { return directory; }
     QString threadId() const { return thread; }
     bool readingHistory() const { return reading; }
+    bool isWorking() const { return running || steering; }
     QJsonObject state() const;
     void activate();
     void scrollToLastMessage();
@@ -64,7 +65,14 @@ protected:
 private:
     using Reply = std::function<void(const QJsonObject &, const QString &)>;
     void start();
-    void send();
+    bool canSubmit() const;
+    void send(bool clarify = false);
+    void beginPrompt(const QString &message, QList<QByteArray> images, bool fromQueue);
+    void steer(const QString &message);
+    void sendNext();
+    void acceptQueued();
+    void clearDraft();
+    void recordPrompt(const QString &message, const QString &shown);
     void login();
     void stop();
     void read();
@@ -108,6 +116,9 @@ private:
     bool ready = false, running = false, authorized = false, resumed = false, started = false;
     bool stopping = false, reading = false, renaming = false, contextMismatch = false;
     bool firstShow = true;
+    bool steering = false, startingQueued = false, continueAfterSteer = false, interruptPending = false;
+    quint64 submission = 0;
+    QJsonArray queue;
     QSet<QString> historyCursors;
 #ifdef Q_OS_WIN
     void *jobHandle = nullptr;
@@ -137,5 +148,7 @@ private:
     QLabel *status = nullptr;
     QWidget *activityIndicator = nullptr;
     QPushButton *connectButton = nullptr, *sendButton = nullptr, *stopButton = nullptr;
+    QPushButton *steerButton = nullptr;
+    QToolButton *queueButton = nullptr;
     QPushButton *historyButton = nullptr, *renameButton = nullptr;
 };
