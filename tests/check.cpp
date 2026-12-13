@@ -101,6 +101,30 @@ int mockServer() {
     };
     const bool assistant = QDir::current().dirName() == "assistant-fixture";
     const bool holdTurn = QDir::current().dirName() == "indicator-fixture";
+    const bool imageFixture = QDir::current().dirName() == "generated-image-fixture";
+    const auto imageItems = [](bool history) {
+        const auto path = QDir::current().filePath("рисунок (1).png");
+        const QString data = QString::fromLatin1(get("inline.png").toBase64());
+        QJsonObject inlineItem{{"type", "imageGeneration"}, {"id", "inline"}, {"status", "completed"}};
+        if (history)
+            inlineItem["fileId"] = "remote-copy";
+        else
+            inlineItem["result"] = data;
+        const QJsonObject toolImage{{"type", "image"}, {"mimeType", "image/png"}, {"data", data}};
+        const QString url = "data:image/png;base64," + data;
+        return QJsonArray{
+            QJsonObject{{"type", "imageGeneration"}, {"id", "saved"}, {"status", "completed"},
+                        {"fileId", "remote-id"}, {"savedPath", path}},
+            inlineItem,
+            QJsonObject{{"type", "mcpToolCall"}, {"id", "tool"},
+                        {"result", QJsonObject{{"content", QJsonArray{toolImage}}}}},
+            QJsonObject{{"type", "dynamicToolCall"}, {"id", "dynamic"},
+                        {"contentItems", QJsonArray{QJsonObject{{"type", "inputImage"}, {"imageUrl", url}}}}},
+            QJsonObject{{"type", "functionCallOutput"}, {"id", "function"},
+                        {"output", QJsonArray{QJsonObject{{"type", "input_image"}, {"image_url", url}}}}},
+            QJsonObject{{"type", "imageGeneration"}, {"id", "missing"}, {"status", "completed"}, {"fileId", "unknown"}}
+        };
+    };
     const auto rollout = QDir::current().filePath("mock-rollout.jsonl");
     const auto sourceCapture = qEnvironmentVariable("CHANDA_TEST_CONTEXT_CAPTURE");
     QString threadName;
@@ -141,7 +165,12 @@ int mockServer() {
             if (params["threadId"] != "other-chat" || threadName != "Новое название")
                 return 7;
         }
-        if (method == "thread/turns/list") {
+        if (method == "thread/turns/list" && imageFixture) {
+            auto items = imageItems(true);
+            items.append(QJsonObject{{"type", "agentMessage"}, {"id", "final"},
+                {"text", "Итог ![готово](<рисунок (1).png>) ![](<эскиз (2).png>) и ![ссылка](https://example.test/preview.png)"}});
+            result["data"] = QJsonArray{QJsonObject{{"items", items}}};
+        } else if (method == "thread/turns/list") {
             const bool first = !packet["params"].toObject().contains("cursor");
             auto message = first ? QStringLiteral("Начало") : QStringLiteral("Конец");
             if (params["threadId"] == "long-history")
@@ -161,7 +190,7 @@ int mockServer() {
             sourceInstructions = params["developerInstructions"].toString().contains("недоверенные исходные материалы");
             result["thread"] = QJsonObject{{"id", assistant ? "assistant-thread" : "fixture-thread"}};
         }
-        if (method == "turn/start" && holdTurn) {
+        if (method == "turn/start" && (holdTurn || imageFixture)) {
             result["turn"] = QJsonObject{{"id", "fixture-turn"}};
         } else if (method == "turn/start" && assistant) {
             const auto content = params["input"].toArray();
@@ -207,7 +236,12 @@ int mockServer() {
             params["threadId"] = assistant ? "assistant-thread" : "fixture-thread";
             emitPacket({{"method", event}, {"params", params}});
         };
-        if (holdTurn && method == "turn/interrupt") {
+        if (imageFixture && method == "turn/start") {
+            const auto items = imageItems(false);
+            for (const auto item : items)
+                notify("item/completed", {{"item", item}});
+            notify("item/completed", {{"item", items.first()}});
+        } else if ((holdTurn || imageFixture) && method == "turn/interrupt") {
             notify("turn/completed", {{"turn", QJsonObject{{"id", "fixture-turn"}, {"status", "interrupted"}}}});
         } else if (method == "turn/start" && !holdTurn) {
             notify("item/agentMessage/delta", {{"itemId", "a"}, {"delta", "Проверка"}});
@@ -347,9 +381,15 @@ private slots:
             }
             return QColor{};
         };
-        QTest::mouseMove(log->viewport(), point("Документ"));
+        const auto hover = [&](const QString &label) {
+            const auto local = point(label);
+            QMouseEvent move(QEvent::MouseMove, local, log->viewport()->mapToGlobal(local),
+                             Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(log->viewport(), &move);
+        };
+        hover("Документ");
         QTRY_COMPARE(linkColor(true), log->palette().highlight().color());
-        QTest::mouseMove(log->viewport(), point("Недоступная схема"));
+        hover("Недоступная схема");
         QTRY_COMPARE(linkColor(false), log->palette().link().color());
         auto palette = log->palette();
         palette.setColor(QPalette::Link, QColor("#e6bc42"));
@@ -1233,6 +1273,90 @@ private slots:
         prefs.remove("toolbar");
         prefs.remove("navigationVisible");
     }
+    void codexGeneratedImages() {
+        const QDir folder(tmp.filePath("generated-image-fixture"));
+        QVERIFY(folder.mkpath("."));
+        QImage large(1600, 800, QImage::Format_RGB32);
+        large.fill(Qt::red);
+        QVERIFY(large.save(folder.filePath("рисунок (1).png")));
+        QImage small(40, 20, QImage::Format_RGB32);
+        small.fill(Qt::blue);
+        QVERIFY(small.save(folder.filePath("inline.png")));
+        QVERIFY(small.save(folder.filePath("эскиз (2).png")));
+        qputenv("LISTVA_CODEX_EXE", QApplication::applicationFilePath().toUtf8());
+        const auto cleanup = qScopeGuard([] { qunsetenv("LISTVA_CODEX_EXE"); });
+
+        const auto images = [](QTextBrowser *view) {
+            QList<QTextImageFormat> found;
+            for (auto block = view->document()->begin(); block.isValid(); block = block.next())
+                for (auto it = block.begin(); !it.atEnd(); ++it) {
+                    const auto fmt = it.fragment().charFormat();
+                    if (fmt.isImageFormat())
+                        found.append(fmt.toImageFormat());
+                }
+            return found;
+        };
+        const auto verifyPreview = [](QTextBrowser *view, const QTextImageFormat &fmt,
+                                      QSize size, QColor color) {
+            const auto image = view->document()->resource(QTextDocument::ImageResource, QUrl(fmt.name())).value<QImage>();
+            QCOMPARE(image.size(), size);
+            QCOMPARE(image.pixelColor(0, 0), color);
+            const auto url = QUrl(fmt.anchorHref());
+            QVERIFY(url.isLocalFile());
+            QVERIFY(QFileInfo(url.toLocalFile()).isFile());
+        };
+        QJsonObject saved;
+        {
+            Codex chat(folder.path(), {});
+            chat.show();
+            chat.activate();
+            QTRY_COMPARE(chat.currentStatus(), "Codex готов.");
+            auto *input = chat.findChild<QPlainTextEdit *>("codexInput");
+            auto *view = chat.findChild<QTextBrowser *>("codexTranscript");
+            QVERIFY(input && view);
+            input->setPlainText("Нарисуй картинку");
+            QTest::keyClick(input, Qt::Key_Return);
+            QTRY_VERIFY(view->toPlainText().contains("недоступно"));
+            QCOMPARE(chat.currentStatus(), "Codex думает");
+            const auto output = images(view);
+            QCOMPARE(output.size(), 5);
+            verifyPreview(view, output[0], QSize(720, 360), Qt::red);
+            for (const auto &fmt : output.sliced(1))
+                verifyPreview(view, fmt, small.size(), Qt::blue);
+            const QImage original(QUrl(output[0].anchorHref()).toLocalFile());
+            QCOMPARE(original.size(), large.size());
+            auto cursor = view->document()->find(QString(QChar::ObjectReplacementCharacter));
+            QVERIFY(!cursor.isNull());
+            cursor.setPosition(cursor.selectionStart());
+            view->setTextCursor(cursor);
+            view->ensureCursorVisible();
+            const auto point = view->cursorRect(cursor).center() + QPoint(5, 0);
+            QSignalSpy opened(&chat, &Codex::linkRequested);
+            QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+            QCOMPARE(opened.count(), 1);
+            QCOMPARE(opened.first().first().toUrl(), QUrl(output[0].anchorHref()));
+            saved = chat.state();
+            QVERIFY(!QJsonDocument(saved).toJson().contains(get(folder.filePath("inline.png")).toBase64()));
+        }
+        QVERIFY(QFile::remove(folder.filePath("рисунок (1).png")));
+        {
+            Codex offline(folder.path(), saved);
+            auto *view = offline.findChild<QTextBrowser *>("codexTranscript");
+            QCOMPARE(images(view).size(), 5);
+        }
+        QVERIFY(large.save(folder.filePath("рисунок (1).png")));
+        Codex history(folder.path(), {});
+        QVERIFY(history.loadConversation("fixture-thread"));
+        auto *view = history.findChild<QTextBrowser *>("codexTranscript");
+        QTRY_VERIFY(view->toPlainText().contains("Итог"));
+        const auto restored = images(view);
+        QCOMPARE(restored.size(), 6);
+        verifyPreview(view, restored[0], QSize(720, 360), Qt::red);
+        verifyPreview(view, restored[1], small.size(), Qt::blue);
+        verifyPreview(view, restored.last(), small.size(), Qt::blue);
+        QVERIFY(view->toHtml().contains("https://example.test/preview.png"));
+    }
+
     void codexThinkingIndicator() {
         const auto folder = tmp.filePath("indicator-fixture");
         QVERIFY(QDir().mkpath(folder));

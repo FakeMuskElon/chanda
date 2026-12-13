@@ -22,7 +22,7 @@ class QLabel;
 class QPlainTextEdit;
 class QPushButton;
 class QSplitter;
-class QTextBrowser;
+class CodexTranscript;
 class QToolButton;
 class CodexHistory;
 class CodexPins;
@@ -90,6 +90,7 @@ private:
     void renameConversation(const QString &id, const QString &name, QWidget *parent,
                             std::function<void(const QString &)> renamed = {});
     void addReply(const QString &message, const QString &itemId);
+    bool addOutputImages(const QJsonObject &item);
     void render();
     void setRunning(bool active);
     void updateControls();
@@ -123,7 +124,7 @@ private:
     QJsonObject pendingJump;
     int treeWidth = 205;
     QComboBox *model = nullptr, *effort = nullptr, *access = nullptr;
-    QTextBrowser *chat = nullptr;
+    CodexTranscript *chat = nullptr;
     QWidget *attachmentTray = nullptr;
     QList<QByteArray> attachments;
     std::optional<CodexSource> pendingSource;

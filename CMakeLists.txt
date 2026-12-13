@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Chanda VERSION 1.14.1 LANGUAGES C CXX)
+project(Chanda VERSION 1.15.0 LANGUAGES C CXX)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Concurrent Svg Network)
 qt_standard_project_setup()
@@ -38,7 +38,7 @@ set_target_properties(miniz PROPERTIES AUTOMOC OFF AUTOUIC OFF)
 
 add_library(listva_core STATIC src/window.cpp src/appearance.cpp src/legacy.cpp src/browser.cpp src/files.cpp src/codex.cpp src/editor.cpp src/assistant.cpp src/assistant_mascot.cpp)
 target_sources(listva_core PRIVATE src/codex_pins.cpp src/codex_pins.hpp)
-target_sources(listva_core PRIVATE src/codex_links.cpp)
+target_sources(listva_core PRIVATE src/codex_links.cpp src/codex_images.cpp)
 target_sources(listva_core PRIVATE src/bentwire_character.cpp src/editor_syntax.cpp src/editor_surface.cpp)
 target_sources(listva_core PRIVATE src/performance_metrics.cpp src/performance_widget.cpp)
 target_sources(listva_core PRIVATE src/extension_package.cpp src/extension_package.hpp)

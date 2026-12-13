@@ -1,6 +1,7 @@
 #include "codex.hpp"
 #include "appearance.hpp"
 #include "codex_links.hpp"
+#include "codex_images.hpp"
 #include "codex_pins.hpp"
 #include "extension_package.hpp"
 #include "portable.hpp"
@@ -44,6 +45,7 @@
 #include <QTreeView>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <algorithm>
 #include <utility>
 
 #ifdef Q_OS_WIN
@@ -416,7 +418,7 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
         bodyLayout->setContentsMargins(0, 0, 0, 0);
     }
     auto *vertical = new QSplitter(Qt::Vertical, body);
-    chat = new QTextBrowser(vertical);
+    chat = new CodexTranscript(vertical);
     chat->setObjectName("codexTranscript");
     chat->setOpenLinks(false);
     if (mode != Mode::History) {
@@ -874,14 +876,16 @@ void Codex::request(const QString &method, const QJsonObject &params, Reply call
 }
 
 void Codex::read() {
+    auto searchFrom = input.size();
     input += process.readAllStandardOutput();
     qsizetype start = 0;
     while (true) {
-        const auto end = input.indexOf('\n', start);
+        const auto end = input.indexOf('\n', searchFrom);
         if (end < 0)
             break;
         const auto parsed = QJsonDocument::fromJson(input.sliced(start, end - start));
         start = end + 1;
+        searchFrom = start;
         if (parsed.isObject())
             packet(parsed.object());
     }
@@ -1244,6 +1248,8 @@ void Codex::notification(const QString &method, const QJsonObject &data) {
                 activity->appendPlainText("Изменён файл: " + text(change.toObject(), "path"));
         } else if (type == "plan" && method == "item/completed") {
             activity->appendPlainText(text(item, "text"));
+        } else if (method == "item/completed" && addOutputImages(item)) {
+            render();
         }
     } else if (method == "item/commandExecution/outputDelta" || method == "item/reasoning/summaryTextDelta") {
         auto cursor = activity->textCursor();
@@ -1513,6 +1519,8 @@ void Codex::restoreMessages(const QJsonArray &turns) {
                 const auto line = text(item, "text");
                 if (!line.isEmpty())
                     transcript.append(QJsonObject{{"role", "Кодекс"}, {"text", line}, {"itemId", text(item, "id")}});
+            } else {
+                addOutputImages(item);
             }
         }
     }
@@ -1701,17 +1709,57 @@ void Codex::addReply(const QString &message, const QString &itemId) {
     render();
 }
 
+bool Codex::addOutputImages(const QJsonObject &item) {
+    const auto images = CodexImages::fromItem(item, thread);
+    for (const auto raw : images) {
+        const auto image = raw.toObject();
+        const auto existing = std::find_if(transcript.constBegin(), transcript.constEnd(), [&](const QJsonValue &entry) {
+            const auto previous = entry.toObject();
+            return previous["generatedImage"].toBool() && previous["itemId"] == image["itemId"];
+        });
+        if (existing == transcript.constEnd())
+            transcript.append(image);
+        else
+            transcript.replace(existing - transcript.constBegin(), image);
+    }
+    return !images.isEmpty();
+}
+
 void Codex::render() {
     auto *scroll = chat->verticalScrollBar();
     const int position = scroll->value();
     const bool bottom = position >= scroll->maximum() - 8;
     QString html;
-    const auto put = [this, &html](const QString &role, const QString &message, qsizetype index) {
+    QSet<QUrl> shownImages;
+    const CodexLinks::ImageRenderer preview = [this, &shownImages](const QUrl &url, const QString &label) {
+        return shownImages.contains(url) ? QString{} : chat->imageHtml(url, label);
+    };
+    const auto put = [this, &html, &preview, &shownImages](const QJsonObject &item, qsizetype index) {
+        const auto role = text(item, "role");
+        const auto message = text(item, "text");
+        if (role == "Вы")
+            shownImages.clear();
         auto heading = role.toHtmlEscaped();
         if (pins)
             heading = "<a name='message-" + QString::number(index) + "'>" + heading + "</a>";
-        html += "<p><b>" + heading + "</b></p><p style='white-space:pre-wrap'>" +
-            CodexLinks::toHtml(message, directory) + "</p>";
+        QString body;
+        if (item["generatedImage"].toBool()) {
+            const auto url = CodexImages::file(item);
+            body = chat->imageHtml(url, message);
+            if (body.isEmpty()) {
+                body = message.toHtmlEscaped();
+                if (!message.endsWith('.'))
+                    body += " · недоступно";
+            } else {
+                shownImages.insert(url);
+                if (item.contains("imagePath"))
+                    shownImages.insert(QUrl::fromLocalFile(text(item, "imagePath")));
+            }
+        } else {
+            body = role == "Кодекс" ? CodexLinks::toHtml(message, directory, preview)
+                                     : CodexLinks::toHtml(message, directory);
+        }
+        html += "<p><b>" + heading + "</b></p><p style='white-space:pre-wrap'>" + body + "</p>";
     };
     qsizetype first = 0;
     if (mode == Mode::Assistant) {
@@ -1723,11 +1771,10 @@ void Codex::render() {
         }
     }
     for (qsizetype i = first; i < transcript.size(); ++i) {
-        const auto item = transcript.at(i);
-        put(text(item.toObject(), "role"), text(item.toObject(), "text"), i);
+        put(transcript.at(i).toObject(), i);
     }
     if (!currentText.isEmpty())
-        put("Кодекс", currentText, transcript.size());
+        put(QJsonObject{{"role", "Кодекс"}, {"text", currentText}}, transcript.size());
     chat->setExtraSelections({});
     chat->setHtml(html);
     if (bottom && mode == Mode::Chat)

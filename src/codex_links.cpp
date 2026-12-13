@@ -118,10 +118,10 @@ void CodexLinks::installStyle(QTextBrowser *view) {
     new LinkStyle(view);
 }
 
-QString CodexLinks::toHtml(const QString &message, const QString &folder) {
+QString CodexLinks::toHtml(const QString &message, const QString &folder, const ImageRenderer &image) {
     // Recognise labelled links before bare addresses. Delimiters allow spaces in file paths.
     static const QRegularExpression tokens(QStringLiteral(
-        R"rx(\[(?<label>[^\]\n]+)\]\((?:<(?<angle>[^>\n]+)>|(?<dest>(?:[^()\n]++|\((?&dest)\))*+))\))rx"
+        R"rx((?<image>!)?\[(?<label>[^\]\n]*)\]\((?:<(?<angle>[^>\n]+)>|(?<dest>(?:[^()\n]++|\((?&dest)\))*+))\))rx"
         R"rx(|<(?<autolink>(?:https?://|file://|[A-Za-z]:[/\\])[^<>\n]+)>)rx"
         R"rx(|(?<quote>[\x60"'])(?<quoted>(?:[A-Za-z]:[/\\]|[/\\]|\.\.?[/\\]|~/|[\w.-]+[/\\])[^\n\x60"']+|[\w.-]+(?: [\w.-]+)*\.[\w-]+)\k<quote>)rx"
         R"rx(|(?<![\w:</\\])(?<bare>(?:https?://|www\.|file://|[A-Za-z]:[/\\]|[/\\]{2}|\.\.?[/\\]|~/|/|[\w.-]+[/\\])[^\s<>"'\x60]+))rx"
@@ -153,7 +153,17 @@ QString CodexLinks::toHtml(const QString &message, const QString &folder) {
             continue;
         const auto begin = quoted ? m.capturedStart("quoted") : m.capturedStart();
         html += QStringView(message).mid(start, begin - start).toString().toHtmlEscaped();
-        const auto label = markdown ? m.captured("label") : target;
+        const auto label = markdown && !m.captured("label").isEmpty() ? m.captured("label") : target;
+        if (m.hasCaptured("image") && image) {
+            const auto preview = image(url, label);
+            if (!preview.isEmpty()) {
+                html += preview;
+                start = m.capturedEnd();
+                continue;
+            }
+        } else if (m.hasCaptured("image")) {
+            html += '!';
+        }
         const auto hint = url.isLocalFile() ? QDir::toNativeSeparators(url.toLocalFile()) : url.toDisplayString();
         html += "<a href=\"" + url.toString(QUrl::FullyEncoded).toHtmlEscaped() + "\" title=\"" +
                 hint.toHtmlEscaped() + "\">" + label.toHtmlEscaped() + "</a>";
