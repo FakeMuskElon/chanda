@@ -5,3 +5,14 @@
 /CMakeUserPresets.json
 /aiassist/*
 !/aiassist/README.md
+*.log
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+/.codex/
+/data/
+/context/private/

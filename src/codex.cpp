@@ -33,12 +33,14 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QSaveFile>
 #include <QSettings>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QStandardPaths>
 #include <QSysInfo>
 #include <QTextBlock>
+#include <QTextDocumentFragment>
 #include <QTextBrowser>
 #include <QTimer>
 #include <QScopeGuard>
@@ -130,6 +132,15 @@ int messageHeadingIndex(const QTextBlock &block) {
     if (names.isEmpty() || !names.first().startsWith("message-"))
         return -1;
     return names.first().sliced(8).toInt();
+}
+
+QDir projectFolder(const QString &folder) {
+    QDir root(folder);
+    do {
+        if (root.exists(".git"))
+            return root;
+    } while (root.cdUp());
+    return QDir(folder);
 }
 
 bool isImageFile(const QUrl &url) {
@@ -471,6 +482,19 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
                     if (!pinsButton->isChecked())
                         pinsButton->click();
                 });
+            }
+            if (this->mode == Mode::Chat && QFileInfo(directory).isDir()) {
+                QString excerpt = chat->textCursor().selection().toPlainText();
+                if (excerpt.isEmpty() && index >= 0 && index < transcript.size()) {
+                    const auto message = transcript.at(index).toObject();
+                    if (!message["generatedImage"].toBool())
+                        excerpt = text(message, "text");
+                }
+                if (!excerpt.trimmed().isEmpty()) {
+                    menu->addSeparator();
+                    menu->addAction("Сохранить в контекст проекта…", this,
+                                    [this, excerpt] { saveContextNote(excerpt); });
+                }
             }
             menu->exec(chat->viewport()->mapToGlobal(point));
         });
@@ -1608,6 +1632,42 @@ void Codex::finishHistory(const QString &message) {
     setStatus(message);
     if (!pendingJump.isEmpty())
         jumpToPin(std::exchange(pendingJump, QJsonObject{}));
+}
+
+void Codex::saveContextNote(const QString &excerpt) {
+    const auto root = projectFolder(directory);
+    const auto folder = root.filePath("context");
+    const auto filename = QDate::currentDate().toString(Qt::ISODate) + "-" +
+                          QUuid::createUuid().toString(QUuid::WithoutBraces) + ".md";
+    const auto path = QDir(folder).filePath(filename);
+    auto *dialog = new QInputDialog(this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowTitle("Контекст проекта");
+    dialog->setOption(QInputDialog::UsePlainTextEditForTextInput);
+    dialog->setLabelText("Проверьте текст заметки перед сохранением в " + QDir::toNativeSeparators(folder));
+    dialog->setTextValue(excerpt);
+    dialog->setOkButtonText("Сохранить");
+    dialog->setCancelButtonText("Отмена");
+    dialog->resize(580, 360);
+    connect(dialog, &QDialog::accepted, this, [this, dialog, root, folder, path] {
+        const auto note = dialog->textValue().trimmed();
+        if (note.isEmpty())
+            return;
+        if (!root.exists() || !root.mkpath("context") ||
+            QDir(root.canonicalPath()).relativeFilePath(QFileInfo(folder).canonicalFilePath()) != "context") {
+            QMessageBox::warning(this, "Контекст проекта", "Не удалось открыть папку контекста внутри проекта.");
+            return;
+        }
+        QSaveFile file(path);
+        const auto bytes = note.toUtf8() + '\n';
+        if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
+            QMessageBox::warning(this, "Контекст проекта", file.errorString());
+            return;
+        }
+        if (!isWorking())
+            setStatus("Заметка сохранена: " + QDir::toNativeSeparators(path));
+    });
+    dialog->open();
 }
 
 void Codex::jumpToPin(const QJsonObject &pin) {

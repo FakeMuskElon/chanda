@@ -1315,6 +1315,41 @@ private slots:
         prefs.remove("toolbar");
         prefs.remove("navigationVisible");
     }
+    void exportProjectContext() {
+        QTemporaryDir project;
+        QVERIFY(project.isValid());
+        const QDir root(project.path());
+        QVERIFY(root.mkpath(".git"));
+        QVERIFY(root.mkpath("src"));
+        const QJsonArray history{QJsonObject{{"role", "Вы"}, {"text", "Личная заметка"}},
+                                 QJsonObject{{"role", "Кодекс"}, {"text", "Решение принято. Следующий шаг."}}};
+        Codex chat(root.filePath("src"), {{"messages", history}});
+        chat.show();
+        auto *view = chat.findChild<QTextBrowser *>("codexTranscript");
+        const auto choose = [&] {
+            const auto part = view->document()->find("Следующий шаг.");
+            view->setTextCursor(part);
+            return triggerContextAction(view, view->cursorRect(part).center(), "Сохранить в контекст проекта…");
+        };
+        QVERIFY(choose());
+        auto *dialog = chat.findChild<QInputDialog *>();
+        QVERIFY(dialog);
+        QCOMPARE(dialog->textValue(), "Следующий шаг.");
+        dialog->reject();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QVERIFY(!root.exists("context"));
+        QVERIFY(choose());
+        dialog = chat.findChild<QInputDialog *>();
+        QVERIFY(dialog);
+        dialog->setTextValue("Проверить сборку");
+        dialog->accept();
+        const QDir notes(root.filePath("context"));
+        const auto files = notes.entryList({"*.md"}, QDir::Files);
+        QCOMPARE(files.size(), 1);
+        QCOMPARE(QString::fromUtf8(get(notes.filePath(files.first()))), "Проверить сборку\n");
+        QVERIFY(!root.exists("src/context"));
+    }
+
     void codexFollowupsAndClose() {
         const QDir folder(tmp.filePath("followup-fixture"));
         QVERIFY(folder.mkpath("."));

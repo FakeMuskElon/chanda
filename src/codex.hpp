@@ -87,6 +87,7 @@ private:
     void readPage(const QString &cursor);
     void finishHistory(const QString &message);
     void jumpToPin(const QJsonObject &pin);
+    void saveContextNote(const QString &excerpt);
     void restoreMessages(const QJsonArray &turns);
     bool attachImages(const QMimeData &data);
     void addImage(QImage image);
