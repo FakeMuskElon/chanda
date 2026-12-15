@@ -4,6 +4,9 @@
 #include <QCheckBox>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QCoreApplication>
+#include <QFutureWatcher>
+#include <QtConcurrentRun>
 #include <QFileDialog>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -293,23 +296,28 @@ void AiFarm::saveNote() {
     status->setText(error.isEmpty() ? "Сохранено: " + QDir::toNativeSeparators(path) : error);
     if (path.isEmpty() || !commit->isChecked())
         return;
-    auto *git = new QProcess(this);
-    git->setWorkingDirectory(project.path());
     const auto file = project.relativeFilePath(path);
-    connect(git, &QProcess::errorOccurred, this, [this, git, file](QProcess::ProcessError e) {
-        if (e == QProcess::FailedToStart) {
-            status->setText(file + " сохранён. Не удалось запустить Git: " + git->errorString());
-            git->deleteLater();
-        }
+    auto *watcher = new QFutureWatcher<QString>(QCoreApplication::instance());
+    connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, file] {
+        const auto error = watcher->result();
+        status->setText(error.isEmpty() ? "Создан Git-коммит: " + file : file + " сохранён. Ошибка Git: " + error);
     });
-    connect(git, &QProcess::finished, this, [this, git, file](int code, QProcess::ExitStatus exit) {
-        if (exit == QProcess::NormalExit && !code && git->arguments().value(0) == "add") {
-            git->start("git", {"commit", "--only", "-m", "Save project task context", "--", file});
-            return;
+    connect(watcher, &QFutureWatcher<QString>::finished, watcher, &QObject::deleteLater);
+    connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, watcher, [watcher] { watcher->waitForFinished(); });
+    status->setText("Git сохраняет " + file);
+    watcher->setFuture(QtConcurrent::run([dir = project.path(), file]() -> QString {
+        QProcess git;
+        git.setWorkingDirectory(dir);
+        const QList<QStringList> commands{{"add", "--", file}, {"commit", "--only", "-m", "Save project task context", "--", file}};
+        for (const auto &args : commands) {
+            git.start("git", args);
+            if (!git.waitForFinished(-1))
+                return git.errorString();
+            if (git.exitStatus() != QProcess::NormalExit || git.exitCode() != 0) {
+                const auto detail = QString::fromLocal8Bit(git.readAllStandardError()).trimmed().left(500);
+                return detail.isEmpty() ? QString("Код завершения %1").arg(git.exitCode()) : detail;
+            }
         }
-        status->setText(exit == QProcess::NormalExit && !code ? "Создан Git-коммит: " + file :
-            file + " сохранён. Ошибка Git: " + QString::fromLocal8Bit(git->readAllStandardError()).trimmed().left(500));
-        git->deleteLater();
-    });
-    git->start("git", {"add", "--", file});
+        return {};
+    }));
 }

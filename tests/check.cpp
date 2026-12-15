@@ -1387,11 +1387,11 @@ private slots:
         QCOMPARE(git({"config", "commit.gpgsign", "false"}), QByteArray{});
         QVERIFY(put(root.filePath("staged.txt"), "Other work"));
         QCOMPARE(git({"add", "staged.txt"}), QByteArray{});
-        AiFarm farm(root.path(), {{"task", "Черновик"}});
-        farm.show();
-        auto *save = farm.findChild<QPushButton *>("farmSaveNote");
+        auto farm = std::make_unique<AiFarm>(root.path(), QJsonObject{{"task", "Черновик"}});
+        farm->show();
+        auto *save = farm->findChild<QPushButton *>("farmSaveNote");
         QVERIFY(save);
-        QTimer::singleShot(0, &farm, [&] {
+        QTimer::singleShot(0, farm.get(), [&] {
             auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
             if (!dialog)
                 return;
@@ -1400,6 +1400,7 @@ private slots:
             dialog->accept();
         });
         save->click();
+        farm.reset();
         QTRY_COMPARE(git({"log", "-1", "--format=%s"}), QByteArray("Save project task context"));
         QCOMPARE(git({"diff", "--cached", "--name-only"}), QByteArray("staged.txt"));
         auto path = QString::fromUtf8(git({"show", "--pretty=format:", "--name-only", "HEAD"}));
