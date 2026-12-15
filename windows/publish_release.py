@@ -67,7 +67,7 @@ def publish(tag, commit, built_archive):
             raise ValueError("Version already belongs to a different commit. Increment the project version.")
     else:
         git("tag", tag, commit)
-    git("push", "--atomic", "origin", f"{commit}:refs/heads/main", f"refs/tags/{tag}")
+    git("push", "--quiet", "--atomic", "origin", f"{commit}:refs/heads/main", f"refs/tags/{tag}")
 
     try:
         release = api(f"{API}/releases/tags/{tag}")
@@ -95,7 +95,7 @@ def publish(tag, commit, built_archive):
     if release["draft"]:
         release = api(release["url"], "PATCH", b'{"draft":false}')
     print("Release:", release["html_url"])
-    print("Download:", asset["browser_download_url"])
+    print("Download:", f"https://github.com/{REPO}/releases/download/{tag}/{archive.name}")
 
 
 if __name__ == "__main__":
