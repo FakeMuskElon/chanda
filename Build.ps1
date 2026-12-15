@@ -2,10 +2,33 @@ param(
     [string] $QtRoot = (Join-Path $PSScriptRoot '.qt'),
     [switch] $Test,
     [string] $OutputDirectory,
-    [switch] $Portable
+    [switch] $Portable,
+    [switch] $LocalOnly
 )
 
 $ErrorActionPreference = 'Stop'
+$publishCommit = $null
+if (-not $LocalOnly -and -not $PSBoundParameters.ContainsKey('OutputDirectory') -and
+    -not $PSBoundParameters.ContainsKey('QtRoot') -and (Test-Path (Join-Path $PSScriptRoot '.git')) -and
+    (Get-Command git -ErrorAction SilentlyContinue) -and
+    ((git -C $PSScriptRoot remote) -contains 'origin') -and
+    (git -C $PSScriptRoot remote get-url --push origin) -eq 'https://github.com/FakeMuskElon/chanda.git' -and
+    (git -C $PSScriptRoot branch --show-current) -eq 'main') {
+    if (git -C $PSScriptRoot status --porcelain) {
+        Write-Output 'Local build. Commit the release changes and rebuild main to publish.'
+    } else {
+        $head = git -C $PSScriptRoot rev-parse HEAD
+        $versionMatch = Select-String -LiteralPath (Join-Path $PSScriptRoot 'CMakeLists.txt') -Pattern '^project\(Chanda VERSION (\d+\.\d+\.\d+) '
+        $versionTag = 'v' + $versionMatch.Matches[0].Groups[1].Value
+        if ((git -C $PSScriptRoot tag --list $versionTag) -and (git -C $PSScriptRoot rev-list -1 $versionTag) -ne $head) {
+            Write-Output 'Local build. Increment the project version to publish a new release.'
+        } else {
+            $publishCommit = $head
+            $Test = $true
+            $Portable = $true
+        }
+    }
+}
 if (-not $PSBoundParameters.ContainsKey('QtRoot') -and (Test-Path -LiteralPath (Join-Path $QtRoot 'msvc\lib\cmake\Qt6WebEngineWidgets'))) {
     $QtRoot = Join-Path $QtRoot 'msvc'
 }
@@ -147,7 +170,8 @@ try {
     $app = Join-Path $dist 'bin\Chanda.exe'
     if (-not (Test-Path -LiteralPath $app -PathType Leaf)) { throw "Missing application: $app" }
     if ($Portable) {
-        New-PortableArchive -InstallDirectory $stage
+        $portablePath = New-PortableArchive -InstallDirectory $stage
+        Write-Output $portablePath
     }
     $shell = New-Object -ComObject WScript.Shell
     foreach ($directory in @($PSScriptRoot, $desktop) | Select-Object -Unique) {
@@ -159,6 +183,11 @@ try {
         $shortcut.Save()
     }
     Write-Output $app
+    if ($publishCommit) {
+        $version = (Select-String -LiteralPath (Join-Path $build 'CMakeCache.txt') -Pattern '^CMAKE_PROJECT_VERSION:STATIC=(\S+)$').Matches[0].Groups[1].Value
+        python (Join-Path $PSScriptRoot 'windows/publish_release.py') "v$version" $publishCommit $portablePath
+        if ($LASTEXITCODE) { throw 'GitHub release publication failed. Rerun the build to retry.' }
+    }
 } finally {
     foreach ($name in $compilerEnvironment.Keys) {
         [Environment]::SetEnvironmentVariable($name, $compilerEnvironment[$name], 'Process')

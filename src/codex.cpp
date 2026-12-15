@@ -1,4 +1,5 @@
 #include "codex.hpp"
+#include "project_context.hpp"
 #include "appearance.hpp"
 #include "codex_links.hpp"
 #include "codex_images.hpp"
@@ -132,15 +133,6 @@ int messageHeadingIndex(const QTextBlock &block) {
     if (names.isEmpty() || !names.first().startsWith("message-"))
         return -1;
     return names.first().sliced(8).toInt();
-}
-
-QDir projectFolder(const QString &folder) {
-    QDir root(folder);
-    do {
-        if (root.exists(".git"))
-            return root;
-    } while (root.cdUp());
-    return QDir(folder);
 }
 
 bool isImageFile(const QUrl &url) {
@@ -494,6 +486,19 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
                     menu->addSeparator();
                     menu->addAction("Сохранить в контекст проекта…", this,
                                     [this, excerpt] { saveContextNote(excerpt); });
+                    if (prefs().value("extensions/farm/enabled", false).toBool())
+                        menu->addAction("Передать в ИИ-ферму…", this, [this, excerpt, index] {
+                            QString packet = excerpt;
+                            if (index >= 0 && index < transcript.size() && transcript.at(index).toObject()["role"] == "Кодекс")
+                                for (int i = index - 1; i >= 0; --i) {
+                                    const auto msg = transcript.at(i).toObject();
+                                    if (msg["role"] == "Вы") {
+                                        packet = "Задача\n" + text(msg, "text") + "\n\nCodex\n" + excerpt;
+                                        break;
+                                    }
+                                }
+                            emit farmRequested(directory, packet);
+                        });
                 }
             }
             menu->exec(chat->viewport()->mapToGlobal(point));
@@ -1635,11 +1640,8 @@ void Codex::finishHistory(const QString &message) {
 }
 
 void Codex::saveContextNote(const QString &excerpt) {
-    const auto root = projectFolder(directory);
+    const auto root = ProjectContext::root(directory);
     const auto folder = root.filePath("context");
-    const auto filename = QDate::currentDate().toString(Qt::ISODate) + "-" +
-                          QUuid::createUuid().toString(QUuid::WithoutBraces) + ".md";
-    const auto path = QDir(folder).filePath(filename);
     auto *dialog = new QInputDialog(this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setWindowTitle("Контекст проекта");
@@ -1649,19 +1651,14 @@ void Codex::saveContextNote(const QString &excerpt) {
     dialog->setOkButtonText("Сохранить");
     dialog->setCancelButtonText("Отмена");
     dialog->resize(580, 360);
-    connect(dialog, &QDialog::accepted, this, [this, dialog, root, folder, path] {
+    connect(dialog, &QDialog::accepted, this, [this, dialog, root] {
         const auto note = dialog->textValue().trimmed();
         if (note.isEmpty())
             return;
-        if (!root.exists() || !root.mkpath("context") ||
-            QDir(root.canonicalPath()).relativeFilePath(QFileInfo(folder).canonicalFilePath()) != "context") {
-            QMessageBox::warning(this, "Контекст проекта", "Не удалось открыть папку контекста внутри проекта.");
-            return;
-        }
-        QSaveFile file(path);
-        const auto bytes = note.toUtf8() + '\n';
-        if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
-            QMessageBox::warning(this, "Контекст проекта", file.errorString());
+        QString error;
+        const auto path = ProjectContext::save(root, note, error);
+        if (path.isEmpty()) {
+            QMessageBox::warning(this, "Контекст проекта", error);
             return;
         }
         if (!isWorking())

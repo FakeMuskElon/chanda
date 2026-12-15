@@ -1,4 +1,6 @@
 #include "window.hpp"
+#include "ai_farm.hpp"
+#include <QFileDialog>
 #ifdef Q_OS_WIN
 #include "ssh_tab.hpp"
 #endif
@@ -252,6 +254,26 @@ Window::Window(const QString &initial)
     codexHistoryButton->setToolTip("Открыть историю чатов Codex");
     extensions->addWidget(codexHistoryButton, 0, Qt::AlignLeft);
     connect(codexHistoryButton, &QToolButton::clicked, this, &Window::showCodexHistory);
+    farmButton = new QToolButton(side);
+    farmButton->setText("ИИ-ферма");
+    farmButton->setObjectName("quickFarm");
+    extensions->addWidget(farmButton, 0, Qt::AlignLeft);
+    connect(farmButton, &QToolButton::clicked, this, [this] {
+        auto *page = tabs->currentWidget();
+        QString path;
+        if (auto *browser = qobject_cast<Browser *>(page))
+            path = browser->folder();
+        else if (auto *chat = qobject_cast<Codex *>(page))
+            path = chat->folder();
+        else if (auto *editor = qobject_cast<TextEditor *>(page))
+            path = QFileInfo(editor->path()).absolutePath();
+        else if (auto *farm = qobject_cast<AiFarm *>(page))
+            path = farm->folder();
+        if (path.isEmpty() || !QFileInfo(path).isDir())
+            path = QFileDialog::getExistingDirectory(this, "Проект для ИИ-фермы");
+        if (!path.isEmpty())
+            addFarm(path);
+    });
 #ifdef CHANDA_WEB_BROWSER
     webRuntime = new WebRuntime(this);
     downloads = new DownloadsTab(settings, this);
@@ -475,7 +497,10 @@ void Window::openSettings() {
 
     auto *extensionPage = new QWidget(pages);
     auto *extensionLayout = new QVBoxLayout(extensionPage);
-    pages->addTab(extensionPage, "Расширения");
+    auto *extensionScroll = new QScrollArea(pages);
+    extensionScroll->setWidgetResizable(true);
+    extensionScroll->setWidget(extensionPage);
+    pages->addTab(extensionScroll, "Расширения");
     const auto row = [&](Extension id, const QString &title, const QString &objectName, const QString &description,
                          ExtensionPackage *package = nullptr) {
         auto *group = new QGroupBox(title, extensionPage);
@@ -559,6 +584,7 @@ void Window::openSettings() {
 #endif
 #endif
     row(Extension::Codex, "Codex", "enableCodexExtension", "Использует установленный Codex CLI или скачивает его для Windows x64 (162 МБ).", codexPackage);
+    row(Extension::Farm, "ИИ-ферма", "enableAiFarm", "OpenAI, Claude, Gemini, DeepSeek и Kimi. Ключи и модели — в «Подключения…» на вкладке фермы.");
     if (sshPackage)
         row(Extension::Ssh, "SSH-клиент", "enableSsh", "Интерактивный терминал PuTTY (1,7 МБ).", sshPackage);
     row(Extension::Performance, "Производительность", "enablePerformanceWidget", {});
@@ -588,6 +614,7 @@ QString Window::extensionId(Extension extension) {
     case Extension::Web: return "web";
     case Extension::Player: return "player";
     case Extension::Codex: return "codex";
+    case Extension::Farm: return "farm";
     case Extension::Performance: return "performance";
     case Extension::Ssh: return "ssh";
     }
@@ -615,6 +642,7 @@ void Window::refreshExtensions() {
     show(webButton, Extension::Web);
 #endif
     show(codexHistoryButton, Extension::Codex);
+    show(farmButton, Extension::Farm);
     show(mediaButton, Extension::Player);
     show(sshButton, Extension::Ssh);
     show(performanceWidget, Extension::Performance);
@@ -710,6 +738,12 @@ void Window::setExtensionEnabled(Extension extension, bool enabled) {
                 if (tabs->widget(i)->objectName() == "sshTab")
                     closeTab(i);
         }
+        break;
+    case Extension::Farm:
+        if (!enabled)
+            for (int i = tabs->count() - 1; i >= 0; --i)
+                if (qobject_cast<AiFarm *>(tabs->widget(i)))
+                    closeTab(i);
         break;
     case Extension::Performance:
         break;
@@ -997,9 +1031,21 @@ Browser *Window::addBrowser(const QString &path, const QJsonObject &state, const
     return browser;
 }
 
+void Window::addFarm(const QString &folder, const QJsonObject &state) {
+    auto *farm = new AiFarm(folder, state, tabs);
+    connect(farm, &AiFarm::codexRequested, this, [this](const QString &path, const QString &task) {
+        if (ensureCodex())
+            addCodex(path, {{"draft", task}});
+    });
+    tabs->setCurrentIndex(tabs->addTab(farm, tabLabel("ИИ-ферма · " + QDir(farm->folder()).dirName())));
+}
+
 Codex *Window::addCodex(const QString &path, const QJsonObject &state, CodexSource source) {
     auto *codex = new Codex(path, state, tabs);
     connectChatLinks(codex);
+    connect(codex, &Codex::farmRequested, this, [this](const QString &folder, const QString &packet) {
+        addFarm(folder, {{"context", packet}});
+    });
     if (!source.title.isEmpty())
         codex->setSource(std::move(source));
     connect(codex, &Codex::titleChanged, this,
@@ -1235,7 +1281,7 @@ void Window::save() {
         if (auto *origin = webTabs.value(widget).data())
             widget = origin;
 #endif
-        if (qobject_cast<Browser *>(widget) || qobject_cast<Codex *>(widget) || qobject_cast<TextEditor *>(widget) ||
+        if (qobject_cast<Browser *>(widget) || qobject_cast<Codex *>(widget) || qobject_cast<AiFarm *>(widget) || qobject_cast<TextEditor *>(widget) ||
                 pdfOrigins.contains(widget)) {
             if (i <= tabs->currentIndex())
                 active = int(savedTabs.size());
@@ -1249,6 +1295,8 @@ void Window::save() {
             state.append(browser->state());
         else if (auto *chat = qobject_cast<Codex *>(widget))
             state.append(chat->state());
+        else if (auto *farm = qobject_cast<AiFarm *>(widget))
+            state.append(farm->state());
         else if (auto *editor = qobject_cast<TextEditor *>(widget)) {
             QJsonObject page{{"kind", "editor"}, {"path", editor->path()}};
             const auto origin = editorOrigins.value(editor);
@@ -1284,6 +1332,8 @@ void Window::restore(const QString &initial) {
         const auto kind = page["kind"].toString();
         if (kind == "files")
             browsers[i] = addBrowser({}, page);
+        else if (kind == "farm" && extensionEnabled(Extension::Farm) && QFileInfo(page["folder"].toString()).isDir())
+            addFarm(page["folder"].toString(), page);
         else if (kind == "codex" && extensionEnabled(Extension::Codex) && !page["folder"].toString().isEmpty() &&
                  (QFileInfo(page["folder"].toString()).isDir() || !page["thread"].toString().isEmpty()))
             addCodex(page["folder"].toString(), page);
@@ -1353,10 +1403,13 @@ void Window::closeEvent(QCloseEvent *event) {
     }
     tabs->setCurrentWidget(active);
     const auto chats = findChildren<Codex *>();
-    const auto working = std::count_if(chats.cbegin(), chats.cend(), [](const Codex *chat) { return chat->isWorking(); });
+    const auto farms = findChildren<AiFarm *>();
+    const auto activeFarms = std::count_if(farms.cbegin(), farms.cend(), [](const AiFarm *farm) { return farm->busy(); });
+    const auto working = activeFarms + std::count_if(chats.cbegin(), chats.cend(), [](const Codex *chat) { return chat->isWorking(); });
     if (working) {
         QMessageBox warning(QMessageBox::Warning, "Закрыть чанду?",
-                            QString("Codex ещё работает. Активных чатов: %1. При выходе работа прервётся.").arg(working),
+                            QString("%1 ещё работает. Активных чатов: %2. При выходе работа прервётся.")
+                                .arg(activeFarms ? "ИИ" : "Codex").arg(working),
                             QMessageBox::NoButton, this);
         auto *stay = warning.addButton("Остаться", QMessageBox::RejectRole);
         auto *quit = warning.addButton("Прервать и выйти", QMessageBox::DestructiveRole);

@@ -48,11 +48,12 @@ private:
     Browser *addBrowser(const QString &path, const QJsonObject &state = {}, const QString &selection = {});
     Codex *addCodex(const QString &path, const QJsonObject &state = {}, CodexSource source = {});
     void connectChatLinks(Codex *chat);
+    void addFarm(const QString &folder, const QJsonObject &state = {});
     TextEditor *addEditor(const QString &path, bool restoring, Browser *origin = nullptr);
     void updateFavorites();
     void closeTab(int index);
     void openSettings();
-    enum class Extension { Web, Player, Codex, Performance, Ssh };
+    enum class Extension { Web, Player, Codex, Performance, Ssh, Farm };
     static QString extensionId(Extension extension);
     bool extensionEnabled(Extension extension) const;
     bool extensionShown(Extension extension) const;
@@ -78,6 +79,7 @@ private:
     QTabWidget *tabs = nullptr;
     QToolButton *navigationToggle = nullptr;
     QToolButton *codexHistoryButton = nullptr;
+    QToolButton *farmButton = nullptr;
     Codex *historyClient = nullptr;
     AssistantDialog *assistant = nullptr;
     PerformanceWidget *performanceWidget = nullptr;

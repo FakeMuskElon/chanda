@@ -48,6 +48,7 @@ public:
     QString currentStatus() const;
 
 signals:
+    void farmRequested(const QString &folder, const QString &task);
     void linkRequested(const QUrl &url, bool reveal);
     void openConversation(const QString &folder, const QString &thread);
     void conversationRenamed(const QString &id, const QString &name);

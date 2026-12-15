@@ -1,4 +1,9 @@
 #include "appearance.hpp"
+#include "ai_farm.hpp"
+#include "ai_provider.hpp"
+#include "project_context.hpp"
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
 #include "assistant.hpp"
 #include "assistant_mascot.hpp"
 #include "bentwire_character.hpp"
@@ -44,6 +49,7 @@
 #include <QSplitter>
 #include <QSpinBox>
 #include <QStatusBar>
+#include <QStandardPaths>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTableView>
@@ -1315,6 +1321,170 @@ private slots:
         prefs.remove("toolbar");
         prefs.remove("navigationVisible");
     }
+    void aiFarmFromProjectAndCodex() {
+        QTemporaryDir root;
+        const QJsonObject msg{{"role", "Кодекс"}, {"text", "Проверить сборку"}};
+        const QJsonArray history{QJsonObject{{"role", "Вы"}, {"text", "Собрать проект"}}, msg};
+        const QJsonArray saved{QJsonObject{{"kind", "codex"}, {"folder", root.path()}, {"messages", history}}};
+        QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++");
+        const QStringList keys{"extensions/farm/enabled", "extensions/codex/enabled", "tabs", "activeTab"};
+        QMap<QString, QVariant> previous;
+        for (const auto &k : keys)
+            previous.insert(k, prefs.value(k));
+        const auto oldExe = qgetenv("LISTVA_CODEX_EXE");
+        const auto cleanup = qScopeGuard([&] {
+            for (const auto &k : keys) {
+                if (previous[k].isValid()) prefs.setValue(k, previous[k]);
+                else prefs.remove(k);
+            }
+            if (oldExe.isNull()) qunsetenv("LISTVA_CODEX_EXE");
+            else qputenv("LISTVA_CODEX_EXE", oldExe);
+        });
+        qputenv("LISTVA_CODEX_EXE", QApplication::applicationFilePath().toUtf8());
+        prefs.setValue(keys[0], true);
+        prefs.setValue(keys[1], true);
+        prefs.setValue("tabs", QJsonDocument(saved).toJson());
+        prefs.setValue("activeTab", 0);
+        Window window({});
+        window.show();
+        auto *tabs = window.findChild<QTabWidget *>("mainTabs");
+        auto *chat = qobject_cast<Codex *>(tabs->currentWidget());
+        QVERIFY(chat);
+        auto *view = chat->findChild<QTextBrowser *>("codexTranscript");
+        const auto selected = view->document()->find("Проверить сборку");
+        view->setTextCursor(selected);
+        QVERIFY(triggerContextAction(view, view->cursorRect(selected).center(), "Передать в ИИ-ферму…"));
+        auto *farm = qobject_cast<AiFarm *>(tabs->currentWidget());
+        QVERIFY(farm);
+        QCOMPARE(QDir(farm->folder()), QDir(root.path()));
+        QVERIFY(farm->state()["context"].toString().contains("Собрать проект"));
+        farm->findChild<QPlainTextEdit *>("farmTask")->setPlainText("Продолжить проверку");
+        farm->findChild<QPushButton *>("farmCodex")->click();
+        auto *next = qobject_cast<Codex *>(tabs->currentWidget());
+        QVERIFY(next && next != chat);
+        const auto draft = next->state()["draft"].toString();
+        QVERIFY(draft.contains("Проверить сборку") && draft.contains("Продолжить проверку"));
+        QVERIFY(!next->isWorking());
+    }
+
+    void aiFarmCommitsOnlyReviewedNote() {
+        QTemporaryDir tmpRepo;
+        const QDir root(tmpRepo.path());
+        const auto git = [&](QStringList args) {
+            QProcess proc;
+            proc.setWorkingDirectory(root.path());
+            proc.start("git", args);
+            if (!proc.waitForFinished(10000) || proc.exitCode() != 0)
+                return QByteArray("failed");
+            return proc.readAllStandardOutput().trimmed();
+        };
+        if (QStandardPaths::findExecutable("git").isEmpty())
+            QSKIP("Git is required for the local commit test");
+        QVERIFY(git({"init", "-q"}) != "failed");
+        QCOMPARE(git({"config", "user.name", "Fixture"}), QByteArray{});
+        QCOMPARE(git({"config", "user.email", "fixture@localhost"}), QByteArray{});
+        QCOMPARE(git({"-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "init"}), QByteArray{});
+        QCOMPARE(git({"config", "commit.gpgsign", "false"}), QByteArray{});
+        QVERIFY(put(root.filePath("staged.txt"), "Other work"));
+        QCOMPARE(git({"add", "staged.txt"}), QByteArray{});
+        AiFarm farm(root.path(), {{"task", "Черновик"}});
+        farm.show();
+        auto *save = farm.findChild<QPushButton *>("farmSaveNote");
+        QVERIFY(save);
+        QTimer::singleShot(0, &farm, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog)
+                return;
+            dialog->findChild<QPlainTextEdit *>()->setPlainText("Общая задача");
+            dialog->findChild<QCheckBox *>()->setChecked(true);
+            dialog->accept();
+        });
+        save->click();
+        QTRY_COMPARE(git({"log", "-1", "--format=%s"}), QByteArray("Save project task context"));
+        QCOMPARE(git({"diff", "--cached", "--name-only"}), QByteArray("staged.txt"));
+        auto path = QString::fromUtf8(git({"show", "--pretty=format:", "--name-only", "HEAD"}));
+        QVERIFY(path.startsWith("context/") && path.endsWith(".md"));
+        QCOMPARE(get(root.filePath(path)), QString("Общая задача\n").toUtf8());
+    }
+
+    void aiFarmHandoff() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        QString error;
+        const auto note = ProjectContext::save(QDir(root.path()), "Решение проекта", error);
+        QVERIFY2(!note.isEmpty(), qPrintable(error));
+        QCOMPARE(ProjectContext::read(QDir(root.path()), note, error).trimmed(), "Решение проекта");
+        QVERIFY(QDir().mkpath(root.filePath("context/private")));
+        QVERIFY(put(root.filePath("context/private/draft.md"), "private"));
+        QVERIFY(ProjectContext::read(QDir(root.path()), root.filePath("context/private/draft.md"), error).isEmpty());
+        QVERIFY(!error.isEmpty());
+
+        class Transport final : public QNetworkAccessManager {
+        public:
+            QList<QJsonObject> calls;
+            bool validRequests = true;
+            QNetworkReply *createRequest(Operation op, const QNetworkRequest &req, QIODevice *out) override {
+                const auto payload = QJsonDocument::fromJson(out->readAll()).object();
+                calls.append(payload);
+                validRequests &= op == PostOperation && req.url().scheme() == "https";
+                QJsonObject answer;
+                const auto host = req.url().host();
+                const QString result = "Ответ " + host;
+                if (host == "api.anthropic.com") {
+                    validRequests &= req.hasRawHeader("x-api-key") && payload.contains("max_tokens");
+                    answer["content"] = QJsonArray{QJsonObject{{"type", "text"}, {"text", result}}};
+                } else if (host == "api.openai.com") {
+                    validRequests &= req.hasRawHeader("Authorization") && payload.contains("input");
+                    answer["output"] = QJsonArray{QJsonObject{{"type", "message"}, {"content", QJsonArray{
+                        QJsonObject{{"type", "output_text"}, {"text", result}}}}}};
+                } else {
+                    validRequests &= req.hasRawHeader("Authorization") && payload.contains("messages");
+                    answer["choices"] = QJsonArray{QJsonObject{{"message", QJsonObject{{"content", result}}}}};
+                }
+                const auto bytes = QJsonDocument(answer).toJson(QJsonDocument::Compact).toBase64();
+                return QNetworkAccessManager::createRequest(GetOperation, QNetworkRequest(QUrl("data:application/json;base64," +
+                                                            QString::fromLatin1(bytes))), nullptr);
+            }
+        } transport;
+        QMap<QByteArray, QByteArray> previous;
+        QJsonArray names;
+        for (const auto &p : AiProvider::all()) {
+            const auto variable = p.environment.toLatin1();
+            previous.insert(variable, qgetenv(variable.constData()));
+            qputenv(variable.constData(), "local-fixture");
+            names.append(p.name);
+        }
+        const auto restore = qScopeGuard([&] {
+            for (auto it = previous.cbegin(); it != previous.cend(); ++it) {
+                if (it.value().isNull()) qunsetenv(it.key().constData());
+                else qputenv(it.key().constData(), it.value());
+            }
+        });
+        AiFarm farm(root.path(), {{"recipients", names}, {"context", "Решение проекта"}, {"task", "Проверить сборку"}}, nullptr, &transport);
+        auto *send = farm.findChild<QPushButton *>("farmSend");
+        send->click();
+        QVERIFY(farm.busy());
+        QTRY_COMPARE(farm.state()["results"].toArray().size(), 5);
+        QVERIFY(!farm.busy() && transport.validRequests);
+        QCOMPARE(transport.calls.size(), 5);
+        auto *handoff = farm.findChild<QPushButton *>("farmHandoff");
+        QVERIFY(handoff->isEnabled());
+        handoff->click();
+        const auto packet = farm.state()["context"].toString();
+        QVERIFY(packet.contains("Ответ") && packet.contains("Решение проекта") && packet.contains("Проверить сборку"));
+        for (auto *check : farm.findChildren<QCheckBox *>())
+            check->setChecked(check->text() == "Claude");
+        farm.findChild<QPlainTextEdit *>("farmTask")->setPlainText("Проверь результат");
+        send->click();
+        QTRY_COMPARE(transport.calls.size(), 6);
+        QTRY_VERIFY(!farm.busy());
+        const auto handed = transport.calls.last()["messages"].toArray().at(0).toObject()["content"].toString();
+        QVERIFY(handed.contains(packet) && handed.contains("Проверь результат"));
+        AiFarm reopened(root.path(), farm.state());
+        QCOMPARE(reopened.state(), farm.state());
+        QVERIFY(!QJsonDocument(farm.state()).toJson().contains("local-fixture"));
+    }
+
     void exportProjectContext() {
         QTemporaryDir project;
         QVERIFY(project.isValid());
