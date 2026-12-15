@@ -25,6 +25,7 @@ class QSplitter;
 class CodexTranscript;
 class QToolButton;
 class CodexHistory;
+class CodexLimits;
 class CodexPins;
 
 class Codex final : public QWidget {
@@ -43,6 +44,7 @@ public:
     void activate();
     void scrollToLastMessage();
     void showHistory(bool allFolders = false);
+    void showLimits();
     bool loadConversation(const QString &id);
     void applyConversationName(const QString &id, const QString &name);
     QString currentStatus() const;
@@ -77,7 +79,7 @@ private:
     void login();
     void stop();
     void read();
-    void request(const QString &method, const QJsonObject &params, Reply callback);
+    int request(const QString &method, const QJsonObject &params, Reply callback);
     void packet(const QJsonObject &data);
     void notification(const QString &method, const QJsonObject &data);
     void serverRequest(const QString &method, const QJsonObject &params, const QJsonValue &id);
@@ -97,6 +99,7 @@ private:
     void showSource();
     void clearSource();
     void loadHistory(bool reset);
+    void loadLimits();
     void renameConversation(const QString &id, const QString &name, QWidget *parent,
                             std::function<void(const QString &)> renamed = {});
     void addReply(const QString &message, const QString &itemId);
@@ -111,6 +114,8 @@ private:
     const Mode mode;
     QString directory, thread, threadName, turn, loginId, preferredModel, preferredEffort, resumePath;
     QPointer<CodexHistory> history;
+    QPointer<CodexLimits> limitsDialog;
+    int limitsRequest = 0;
     QProcess process;
     QByteArray input;
     QHash<int, Reply> pending;

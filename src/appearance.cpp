@@ -239,8 +239,10 @@ void apply(const Theme &colors) {
         QToolButton#qt_toolbar_ext_button { padding: 0; border: 0; }
         QFrame#performanceWidget { background: %5; border: 1px solid %4; border-radius: %8px; }
         QFrame#performanceWidget QToolButton { padding: 0px 4px; }
-        QFrame#performanceWidget QProgressBar { background: %3; border: 0; }
-        QFrame#performanceWidget QProgressBar::chunk { background: %1; }
+        QToolButton#quickCodexLimits { padding: 5px 4px; }
+        QFrame#performanceWidget QProgressBar, QDialog#codexLimits QProgressBar { background: %3; border: 0; }
+        QFrame#performanceWidget QProgressBar::chunk, QDialog#codexLimits QProgressBar::chunk { background: %1; }
+        QDialog#codexLimits QLabel#limitReset { color: %2; }
         QLineEdit, QComboBox { min-height: 23px; border: 1px solid %4;
             border-radius: %8px; padding: 3px 7px; background: %5; }
         QLineEdit:focus, QComboBox:focus, QPushButton:focus, QToolButton:focus { border-color: %1; }

@@ -25,6 +25,7 @@
 #include <QDialog>
 #include <QDesktopServices>
 #include <QDataStream>
+#include <QDateTime>
 #include <QMimeData>
 #include <QToolButton>
 #include <QComboBox>
@@ -41,6 +42,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPlainTextEdit>
+#include <QProgressBar>
 #include <QPdfWriter>
 #include <QPushButton>
 #include <QScopeGuard>
@@ -109,6 +111,7 @@ int mockServer() {
     const bool holdTurn = QDir::current().dirName() == "indicator-fixture";
     const bool followups = QDir::current().dirName() == "followup-fixture";
     int turnNumber = 0;
+    int limitsRead = 0;
     QString activeTurn;
     QJsonArray calls;
     const bool imageFixture = QDir::current().dirName() == "generated-image-fixture";
@@ -187,6 +190,26 @@ int mockServer() {
             continue;
         if (method == "account/read")
             result["account"] = QJsonObject{{"type", "chatgpt"}};
+        if (method == "account/rateLimits/read") {
+            ++limitsRead;
+            const QJsonObject weekly{{"usedPercent", 37}, {"windowDurationMins", 10080}, {"resetsAt", 1800000000}};
+            const QJsonObject hourly{{"usedPercent", 11}, {"windowDurationMins", 300}};
+            const QJsonObject codex{{"limitId", "codex"}, {"primary", hourly}, {"secondary", weekly}};
+            if (limitsRead == 1) {
+                const QJsonObject other{{"limitName", "Review"}, {"primary", QJsonObject{{"usedPercent", 0}}}};
+                result["rateLimits"] = codex;
+                result["rateLimitsByLimitId"] = QJsonObject{{"codex", codex}, {"review", other}};
+            } else if (limitsRead == 2) {
+                result["rateLimits"] = QJsonObject{{"primary", QJsonObject{{"usedPercent", 100}, {"windowDurationMins", 10080}}}};
+            } else if (limitsRead == 3) {
+                result["rateLimits"] = QJsonObject{{"primary", QJsonObject{{"windowDurationMins", 10080}}}};
+            } else if (limitsRead == 4) {
+                emitPacket({{"id", id}, {"error", QJsonObject{{"code", -32000}, {"message", "unavailable"}}}});
+                continue;
+            } else {
+                result["rateLimits"] = QJsonObject{{"primary", hourly}};
+            }
+        }
         if (method == "model/list")
             result["data"] = QJsonArray{QJsonObject{{"model", "fixture"}, {"isDefault", true}}};
         if (method == "thread/read") {
@@ -1847,6 +1870,82 @@ private slots:
         QCOMPARE(history->extraSelections().first().cursor.block().next().text(), "Конец");
         qunsetenv("LISTVA_CODEX_EXE");
     }
+    void quickCodexLimits() {
+        qputenv("LISTVA_CODEX_EXE", QApplication::applicationFilePath().toUtf8());
+        QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++");
+        prefs.setValue("extensions/codex/enabled", true);
+        const auto reset = qScopeGuard([&] {
+            prefs.remove("extensions/codex");
+            qunsetenv("LISTVA_CODEX_EXE");
+        });
+        Window window(tmp.path());
+        window.show();
+        auto *quick = window.findChild<QToolButton *>("quickCodexLimits");
+        auto *tabs = window.findChild<QTabWidget *>("mainTabs");
+        QVERIFY(quick && tabs && !quick->isHidden());
+        const int before = tabs->count();
+        quick->click();
+        QPointer<QDialog> dialog = window.findChild<QDialog *>("codexLimits");
+        QVERIFY(dialog && dialog->isVisible());
+        quick->click();
+        QCOMPARE(window.findChildren<QDialog *>("codexLimits").size(), 1);
+        auto *reload = dialog->findChild<QPushButton *>();
+        auto *status = dialog->findChild<QLabel *>("codexLimitsStatus");
+        QVERIFY(status && reload);
+        const auto hasLabel = [&dialog](const QString &text) {
+            for (auto *label : dialog->findChildren<QLabel *>())
+                if (label->text().contains(text))
+                    return true;
+            return false;
+        };
+        QTRY_VERIFY(reload->isEnabled());
+        QCOMPARE(tabs->count(), before);
+        QVERIFY(!window.findChild<QDialog *>("codexHistory"));
+        auto bars = dialog->findChildren<QProgressBar *>();
+        QCOMPARE(bars.size(), 3);
+        QCOMPARE(bars[0]->value(), 37);
+        QVERIFY(bars[0]->accessibleName().contains("Неделя"));
+        QVERIFY(hasLabel("Использовано 37% · осталось 63%"));
+        QVERIFY(hasLabel(QDateTime::fromSecsSinceEpoch(1800000000).toLocalTime().toString("dd.MM.yyyy в HH:mm")));
+        QCOMPARE(bars[1]->value(), 11);
+        QVERIFY(hasLabel("5 ч"));
+        QCOMPARE(bars[2]->value(), 0);
+        QVERIFY(hasLabel("Review"));
+        reload->click();
+        QTRY_VERIFY(reload->isEnabled());
+        QCOMPARE(dialog->findChildren<QProgressBar *>().size(), 1);
+        QVERIFY(hasLabel("Неделя") && hasLabel("Использовано 100% · осталось 0%"));
+        QVERIFY(hasLabel("Время сброса неизвестно"));
+        reload->click();
+        QTRY_VERIFY(status->text().contains("Лимиты недоступны"));
+        QVERIFY(!dialog->findChild<QProgressBar *>());
+        reload->click();
+        QTRY_VERIFY(status->text().contains("Не удалось"));
+        QVERIFY(reload->isEnabled());
+        reload->click();
+        QTRY_VERIFY(hasLabel("5 ч"));
+        QVERIFY(!hasLabel("Неделя"));
+        reload->click();
+        dialog->close();
+        QTRY_VERIFY(!dialog);
+        quick->click();
+        dialog = window.findChild<QDialog *>("codexLimits");
+        QVERIFY(dialog);
+        QTRY_VERIFY(hasLabel("5 ч"));
+        window.findChild<QToolButton *>("settingsButton")->click();
+        auto *history = window.findChild<QToolButton *>("quickCodex");
+        auto *shown = window.findChild<QCheckBox *>("showExtensioncodex");
+        auto *enabled = window.findChild<QCheckBox *>("enableCodexExtension");
+        QVERIFY(history && shown && enabled);
+        shown->click();
+        QVERIFY(quick->isHidden() && history->isHidden());
+        shown->click();
+        QVERIFY(!quick->isHidden() && !history->isHidden());
+        enabled->click();
+        QTRY_VERIFY(!dialog);
+        QVERIFY(quick->isHidden() && history->isHidden());
+    }
+
     void quickCodexHistory() {
         qputenv("LISTVA_CODEX_EXE", QApplication::applicationFilePath().toUtf8());
         QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++");
@@ -2605,6 +2704,17 @@ frames = [
         QVERIFY(codex.readAllStandardOutput().contains("0.174.0"));
     }
 #endif
+
+    void installedCodexLimits() {
+        if (!qEnvironmentVariableIsSet("LISTVA_CHECK_INSTALLED_CODEX"))
+            QSKIP("Optional check against the installed Codex account");
+        Codex client(QDir::homePath(), {}, nullptr, Codex::Mode::History);
+        client.showLimits();
+        auto *dialog = client.findChild<QDialog *>("codexLimits");
+        QVERIFY(dialog && dialog->isVisible());
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->findChild<QProgressBar *>(), 25000);
+        QVERIFY(dialog->findChild<QProgressBar *>()->isVisible());
+    }
 
     void installedCodex() {
         if (!qEnvironmentVariableIsSet("LISTVA_CHECK_INSTALLED_CODEX"))

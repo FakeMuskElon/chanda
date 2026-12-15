@@ -66,7 +66,7 @@ private:
     void openWeb();
     void openWebPage(const QUrl &url, QWidget *source = nullptr);
 #endif
-    void showCodexHistory();
+    Codex *codexAccountClient();
     void showAssistant();
     void syncChatName(const QString &id, const QString &name);
     void setNavigationVisible(bool visible);
@@ -79,6 +79,7 @@ private:
     QTabWidget *tabs = nullptr;
     QToolButton *navigationToggle = nullptr;
     QToolButton *codexHistoryButton = nullptr;
+    QToolButton *codexLimitsButton = nullptr;
     QToolButton *farmButton = nullptr;
     Codex *historyClient = nullptr;
     AssistantDialog *assistant = nullptr;

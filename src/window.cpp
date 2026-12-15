@@ -252,8 +252,23 @@ Window::Window(const QString &initial)
     codexHistoryButton->setText("Codex");
     codexHistoryButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     codexHistoryButton->setToolTip("Открыть историю чатов Codex");
-    extensions->addWidget(codexHistoryButton, 0, Qt::AlignLeft);
-    connect(codexHistoryButton, &QToolButton::clicked, this, &Window::showCodexHistory);
+    codexLimitsButton = new QToolButton(side);
+    codexLimitsButton->setObjectName("quickCodexLimits");
+    codexLimitsButton->setText("Лимиты");
+    codexLimitsButton->setToolTip("Расход лимитов Codex и время сброса");
+    auto *codexRow = new QFormLayout;
+    codexRow->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    codexRow->setHorizontalSpacing(4);
+    codexRow->addRow(codexHistoryButton, codexLimitsButton);
+    extensions->addLayout(codexRow);
+    connect(codexHistoryButton, &QToolButton::clicked, this, [this] {
+        if (auto *client = codexAccountClient())
+            client->showHistory(true);
+    });
+    connect(codexLimitsButton, &QToolButton::clicked, this, [this] {
+        if (auto *client = codexAccountClient())
+            client->showLimits();
+    });
     farmButton = new QToolButton(side);
     farmButton->setText("ИИ-ферма");
     farmButton->setObjectName("quickFarm");
@@ -642,6 +657,7 @@ void Window::refreshExtensions() {
     show(webButton, Extension::Web);
 #endif
     show(codexHistoryButton, Extension::Codex);
+    show(codexLimitsButton, Extension::Codex);
     show(farmButton, Extension::Farm);
     show(mediaButton, Extension::Player);
     show(sshButton, Extension::Ssh);
@@ -1138,9 +1154,9 @@ void Window::openCodex(const QString &path, const QString &thread) {
         status("Рабочая папка недоступна. Этот чат открыт для чтения.");
 }
 
-void Window::showCodexHistory() {
+Codex *Window::codexAccountClient() {
     if (!ensureCodex())
-        return;
+        return nullptr;
     if (!historyClient) {
         historyClient = new Codex(QDir::homePath(), {}, this, Codex::Mode::History);
         historyClient->hide();
@@ -1159,7 +1175,7 @@ void Window::showCodexHistory() {
                 addCodex(path);
         });
     }
-    historyClient->showHistory(true);
+    return historyClient;
 }
 
 void Window::showAssistant() {

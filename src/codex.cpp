@@ -2,6 +2,7 @@
 #include "project_context.hpp"
 #include "appearance.hpp"
 #include "codex_links.hpp"
+#include "codex_limits.hpp"
 #include "codex_images.hpp"
 #include "codex_pins.hpp"
 #include "extension_package.hpp"
@@ -711,12 +712,16 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
                 if (!error.isEmpty()) {
                     setStatus(error);
                     activity->appendPlainText(error);
+                    if (this->mode == Mode::History)
+                        process.closeWriteChannel();
                     return;
                 }
                 write({{"method", "initialized"}});
                 ready = true;
                 if (history)
                     loadHistory(true);
+                if (limitsDialog && limitsDialog->loading())
+                    loadLimits();
                 if (this->mode != Mode::History)
                     checkAccount();
             });
@@ -734,7 +739,7 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
     });
     connect(&process, &QProcess::finished, this, [this](int, QProcess::ExitStatus) {
         for (auto *dialog : findChildren<QDialog *>(QString{}, Qt::FindDirectChildrenOnly))
-            if (dialog != history.data())
+            if (dialog != history.data() && dialog != limitsDialog.data())
                 dialog->reject();
 #ifdef Q_OS_WIN
         if (jobHandle)
@@ -947,14 +952,15 @@ void Codex::write(const QJsonObject &data) {
         process.write(QJsonDocument(data).toJson(QJsonDocument::Compact) + '\n');
 }
 
-void Codex::request(const QString &method, const QJsonObject &params, Reply callback) {
+int Codex::request(const QString &method, const QJsonObject &params, Reply callback) {
     if (process.state() != QProcess::Running) {
         callback({}, "Codex отключён.");
-        return;
+        return 0;
     }
     const int id = ++nextId;
     pending.insert(id, std::move(callback));
     write({{"id", id}, {"method", method}, {"params", params}});
+    return id;
 }
 
 void Codex::read() {
@@ -1732,6 +1738,41 @@ void Codex::restoreMessages(const QJsonArray &turns) {
     render();
 }
 
+void Codex::showLimits() {
+    if (limitsDialog) {
+        limitsDialog->raise();
+        limitsDialog->activateWindow();
+        return;
+    }
+    auto *dialog = new CodexLimits(this);
+    limitsDialog = dialog;
+    connect(dialog, &CodexLimits::refreshRequested, this, &Codex::loadLimits);
+    const auto cancel = [this] { pending.remove(std::exchange(limitsRequest, 0)); };
+    connect(dialog, &CodexLimits::timedOut, this, [this, cancel] {
+        cancel();
+        if (!ready && mode == Mode::History)
+            process.kill(); // Allow a retry if the background server never initialized.
+    });
+    connect(dialog, &QDialog::finished, this, [this, cancel] {
+        cancel();
+        limitsDialog = nullptr;
+    });
+    dialog->show();
+    dialog->refresh();
+}
+
+void Codex::loadLimits() {
+    if (!ready) {
+        activate();
+        return;
+    }
+    limitsRequest = request("account/rateLimits/read", {}, [this](const QJsonObject &reply, const QString &error) {
+        limitsRequest = 0;
+        if (limitsDialog)
+            limitsDialog->display(reply, error);
+    });
+}
+
 void Codex::showHistory(bool allFolders) {
     if (history) {
         history->raise();
@@ -2046,5 +2087,7 @@ void Codex::setStatus(const QString &message, bool animate) {
         history->loading = false;
         history->status->setText(message);
     }
+    if (limitsDialog && !started)
+        limitsDialog->display({}, message);
     updateControls();
 }
