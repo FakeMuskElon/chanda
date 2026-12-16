@@ -1853,6 +1853,59 @@ private slots:
         QVERIFY(valid);
     }
 
+#ifdef Q_OS_WIN
+    void mailRememberLogin() {
+        QSettings prefs(QSettings::IniFormat,QSettings::UserScope,"Listva","Listva C++");
+        const auto key = MailCredentials::target(prefs.fileName(),"fixture","127.0.0.1",1,"127.0.0.1",587);
+        const auto cleanup = qScopeGuard([&] {
+            MailCredentials::forget(key);
+            prefs.remove("mail");
+        });
+        MailTab mail(nullptr);
+        auto *button = mail.findChild<QPushButton*>("mailConnect");
+        QVERIFY(button);
+        bool checked = false;
+        QTimer::singleShot(0,&mail,[&] {
+            auto *d = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!d) return;
+            auto *save = d->findChild<QCheckBox*>("rememberMailPassword");
+            checked = save && save->isVisible() && save->text()=="Сохранить";
+            if (!checked) { d->reject(); return; }
+            d->findChild<QLineEdit*>("imapHost")->setText("127.0.0.1");
+            d->findChild<QSpinBox*>("imapPort")->setValue(1);
+            d->findChild<QLineEdit*>("imapLogin")->setText("fixture");
+            d->findChild<QLineEdit*>("imapPassword")->setText("dummy-secret");
+            save->setChecked(true);
+            d->accept();
+        });
+        button->click();
+        QVERIFY(checked);
+        QVERIFY(MailCredentials::load(key).isEmpty());
+        auto *client = mail.findChild<ImapClient*>();
+        QVERIFY(client);
+        client->authenticated();
+        QVERIFY(prefs.value("mail/remember").toBool());
+        QCOMPARE(MailCredentials::load(key),"dummy-secret");
+        QVERIFY(!get(prefs.fileName()).contains("dummy-secret"));
+        button->click();
+        bool reused = false;
+        QTimer::singleShot(0,&mail,[&] {
+            auto *d = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!d) return;
+            auto *pass = d->findChild<QLineEdit*>("imapPassword");
+            reused = pass->text().isEmpty() && pass->placeholderText()=="Сохранён в Windows";
+            d->findChild<QLineEdit*>("imapHost")->setText("other.invalid");
+            reused &= pass->placeholderText()=="Введите пароль";
+            d->reject();
+        });
+        button->click();
+        QVERIFY(reused);
+        mail.findChild<QPushButton*>("forgetMailPassword")->click();
+        QVERIFY(MailCredentials::load(key).isEmpty());
+        QVERIFY(!prefs.value("mail/remember").toBool());
+    }
+#endif
+
     void mailWorkflow() {
         QTemporaryDir local;
         const auto path = local.filePath("letter.eml");

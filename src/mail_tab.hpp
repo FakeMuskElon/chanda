@@ -35,9 +35,11 @@ private:
     void startAccount(const QString &host, quint16 port);
     void restoreAccount();
     void forgetPassword();
-    QPushButton *forgetButton;
-    QString credentialTarget;
-    bool rememberAfterLogin = false;
+    void persistAccount(bool remember);
+    QPushButton *forgetButton, *saveButton;
+    QString credentialTarget, savedTarget, imapHost;
+    quint16 imapPort = 0;
+    bool rememberAfterLogin = false, manualLogin = false;
     void changeFolder();
     void resetFolders();
     void addFolder(const QByteArray &wire, const QString &separator, const QByteArray &flags);

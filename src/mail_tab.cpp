@@ -115,6 +115,11 @@ MailTab::MailTab(QWidget *parent) : QWidget(parent), imap(new ImapClient(this)) 
     forgetButton->setObjectName("forgetMailPassword");
     forgetButton->hide();
     toolbar->addWidget(forgetButton);
+    saveButton = new QPushButton("Сохранить вход",this);
+    saveButton->setObjectName("saveMailLogin");
+    saveButton->hide();
+    toolbar->addWidget(saveButton);
+    connect(saveButton,&QPushButton::clicked,this,[this] { persistAccount(true); });
     connect(forgetButton,&QPushButton::clicked,this,&MailTab::forgetPassword);
     toolbar->addWidget(refresh);
     toolbar->addWidget(load);
@@ -242,6 +247,7 @@ MailTab::MailTab(QWidget *parent) : QWidget(parent), imap(new ImapClient(this)) 
         if (connected) {
             imap->close();
             pendingCompose = {};
+            saveButton->hide();
             accountData = {};
             contacts = {};
             resetFolders();
@@ -275,19 +281,13 @@ MailTab::MailTab(QWidget *parent) : QWidget(parent), imap(new ImapClient(this)) 
     connect(search, &QLineEdit::textChanged, this, &MailTab::filter);
     connect(list, &QListWidget::currentRowChanged, this, &MailTab::select);
     connect(imap, &ImapClient::authenticated, this, [this] {
-        if (!std::exchange(rememberAfterLogin, false))
-            return;
-        if (!MailCredentials::save(credentialTarget, accountData.user, accountData.password)) {
-            QMessageBox::warning(this,"Почта","Вход выполнен, но Windows не удалось сохранить пароль.");
-            return;
-        }
-        QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++");
-        prefs.setValue("mail/remember",true);
-        forgetButton->show();
+        if (std::exchange(manualLogin,false))
+            persistAccount(std::exchange(rememberAfterLogin, false));
     });
     connect(imap, &ImapClient::error, this, [this](const QString &message) {
         listing = false;
         connected = false;
+        saveButton->hide();
         pendingCompose = {};
         accountData = {};
         contacts = {};
@@ -399,6 +399,41 @@ MailTab::MailTab(QWidget *parent) : QWidget(parent), imap(new ImapClient(this)) 
     restoreAccount();
 }
 
+void MailTab::persistAccount(bool remember) {
+    if (!connected || accountData.password.isEmpty()) return;
+    QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++");
+#ifdef Q_OS_WIN
+    saveButton->show();
+    if (remember && (!MailCredentials::save(credentialTarget, accountData.user, accountData.password) ||
+                     MailCredentials::load(credentialTarget) != accountData.password)) {
+        QMessageBox::warning(this,"Почта","Вход выполнен. Windows не подтвердила сохранение пароля. "
+                             "Нажмите «Сохранить вход», чтобы повторить.");
+        return;
+    }
+#endif
+    prefs.setValue("mail/host", imapHost);
+    prefs.setValue("mail/port", imapPort);
+    prefs.setValue("mail/user", accountData.user);
+    prefs.setValue("mail/smtp", accountData.host);
+    prefs.setValue("mail/smtpPort", accountData.port);
+    prefs.setValue("mail/from", accountData.from);
+    prefs.setValue("mail/remember", remember);
+    prefs.sync();
+    if (prefs.status() != QSettings::NoError) {
+        QMessageBox::warning(this,"Почта","Не удалось записать настройки входа. Проверьте доступ к файлу настроек.");
+        return;
+    }
+    if (!savedTarget.isEmpty() && (!remember || savedTarget != credentialTarget) &&
+        !MailCredentials::forget(savedTarget))
+        QMessageBox::warning(this,"Почта","Windows не удалось удалить предыдущую запись пароля.");
+    savedTarget = remember ? credentialTarget : QString();
+    forgetButton->setVisible(remember);
+    if (remember) {
+        saveButton->hide();
+        notice->setText("Вход сохранён. При открытии почты Чанда подключится автоматически.");
+    }
+}
+
 void MailTab::restoreAccount() {
 #ifdef Q_OS_WIN
     QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++");
@@ -413,26 +448,30 @@ void MailTab::restoreAccount() {
     auto from = prefs.value("mail/from").toString();
     if (from.isEmpty()) from = login;
     credentialTarget = MailCredentials::target(prefs.fileName(),login,host,port,smtp,smtpPort);
+    savedTarget = credentialTarget;
+    forgetButton->show();
     const auto password = MailCredentials::load(credentialTarget);
     if (password.isEmpty()) {
-        prefs.remove("mail/remember");
         notice->setText("Сохранённый пароль недоступен. Подключите ящик заново.");
         return;
     }
-    forgetButton->show();
     accountData = {smtp,login,password,from,quint16(smtpPort)};
     startAccount(host,port);
 #endif
 }
 
 void MailTab::forgetPassword() {
-    if (!MailCredentials::forget(credentialTarget)) {
+    if (!MailCredentials::forget(savedTarget)) {
         QMessageBox::warning(this,"Почта","Windows не удалось удалить сохранённый пароль.");
         return;
     }
     QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++");
     prefs.remove("mail/remember");
+    prefs.sync();
+    savedTarget.clear();
+    rememberAfterLogin = false;
     forgetButton->hide();
+    if (connected && imap->ready()) saveButton->show();
     notice->setText("Пароль удалён. При следующем входе введите его заново.");
 }
 
@@ -464,16 +503,19 @@ void MailTab::account() {
     form->addRow("Сервер IMAP", host);
     form->addRow("Порт", port);
     form->addRow("Логин или почта", login);
-    form->addRow("Пароль", password);
+
     form->addRow("Сервер SMTP",smtp);
     form->addRow("465 TLS / 587 STARTTLS",smtpPort);
     form->addRow("Отправитель",from);
-    auto *remember = new QCheckBox("Запомнить пароль и входить при открытии почты", &dialog);
+    auto *passwordRow = new QHBoxLayout;
+    passwordRow->addWidget(password);
+    form->insertRow(3,"Пароль",passwordRow);
+    auto *remember = new QCheckBox("Сохранить", &dialog);
     remember->setObjectName("rememberMailPassword");
 #ifdef Q_OS_WIN
     remember->setChecked(prefs.value("mail/remember").toBool());
     remember->setToolTip("Пароль будет сохранён в диспетчере учётных данных Windows на этом ПК.");
-    form->addRow(remember);
+    passwordRow->addWidget(remember);
 #else
     remember->hide();
 #endif
@@ -485,11 +527,22 @@ void MailTab::account() {
     form->addRow(buttons);
     buttons->button(QDialogButtonBox::Ok)->setText("Подключить");
     buttons->button(QDialogButtonBox::Cancel)->setText("Отмена");
-    const auto validate = [=] {
-        buttons->button(QDialogButtonBox::Ok)->setEnabled(!host->text().trimmed().isEmpty() &&
-            !login->text().trimmed().isEmpty() && !password->text().isEmpty());
+    const auto savedPassword = savedTarget.isEmpty() ? QString() : MailCredentials::load(savedTarget);
+    const auto canReuse = [=,this,profile=prefs.fileName()] {
+        const auto server = host->text().trimmed();
+        const auto outgoing = smtp->text().trimmed();
+        return !savedPassword.isEmpty() && savedTarget == MailCredentials::target(
+            profile,login->text().trimmed(),server,port->value(),outgoing.isEmpty() ? server : outgoing,smtpPort->value());
     };
-    for (auto *edit : {host, login, password})
+    const auto validate = [=] {
+        const bool reuse = canReuse();
+        password->setPlaceholderText(reuse ? "Сохранён в Windows" : "Введите пароль");
+        buttons->button(QDialogButtonBox::Ok)->setEnabled(!host->text().trimmed().isEmpty() &&
+            !login->text().trimmed().isEmpty() && (reuse || !password->text().isEmpty()));
+    };
+    for (auto *spin : {port,smtpPort})
+        connect(spin,&QSpinBox::valueChanged,&dialog,validate);
+    for (auto *edit : {host, login, password,smtp})
         connect(edit, &QLineEdit::textChanged, &dialog, validate);
     validate();
     if (!host->text().isEmpty())
@@ -502,26 +555,19 @@ void MailTab::account() {
     const auto smtpHost = smtp->text().trimmed().isEmpty() ? host->text().trimmed() : smtp->text().trimmed();
     const auto target = MailCredentials::target(prefs.fileName(), login->text().trimmed(), host->text().trimmed(),
                                                port->value(), smtpHost, smtpPort->value());
-    if (!forgetButton->isHidden() && (!remember->isChecked() || credentialTarget != target)) {
-        forgetPassword();
-        if (!forgetButton->isHidden()) return;
-    }
     credentialTarget = target;
+    manualLogin = true;
     rememberAfterLogin = remember->isChecked();
-    prefs.setValue("mail/smtp",smtp->text().trimmed());
-    prefs.setValue("mail/smtpPort",smtpPort->value());
-    prefs.setValue("mail/from",from->text().trimmed());
     accountData = {smtpHost,
-                   login->text().trimmed(),password->text(),
+                   login->text().trimmed(),password->text().isEmpty() && canReuse() ? savedPassword : password->text(),
                    from->text().trimmed().isEmpty() ? login->text().trimmed() : from->text().trimmed(),
                    quint16(smtpPort->value())};
-    prefs.setValue("mail/host", host->text().trimmed());
-    prefs.setValue("mail/port", port->value());
-    prefs.setValue("mail/user", login->text().trimmed());
     startAccount(host->text().trimmed(),port->value());
 }
 
 void MailTab::startAccount(const QString &host, quint16 port) {
+    imapHost = host;
+    imapPort = port;
     resetFolders();
     contacts = {};
     QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++");
