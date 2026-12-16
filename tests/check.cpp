@@ -5,6 +5,7 @@
 #include "context_dialog.hpp"
 #include "mail_tab.hpp"
 #include "mail_calendar.hpp"
+#include "mail_caldav.hpp"
 #include "openproject.hpp"
 #include "mail_credentials.hpp"
 #include "mail_task.hpp"
@@ -72,6 +73,7 @@
 #include <QToolBar>
 #include <QTreeWidget>
 #include <QtTest>
+#include <algorithm>
 #include <iostream>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -1945,6 +1947,132 @@ private slots:
         QTest::keyClick(input,Qt::Key_Return);
         QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(capture),10000);
         QCOMPARE(get(capture),"ok");
+    }
+
+    void kerioCollections() {
+        using namespace Calendar::Dav;
+        const QUrl base("https://mail.example.org/caldav/users/example.org/test/");
+        const auto result=parse(R"(<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+          <d:response><d:href>/caldav/users/example.org/test/</d:href>
+            <d:propstat><d:status>HTTP/1.1 200 OK</d:status><d:prop>
+              <c:calendar-home-set><d:href>https://other.invalid/full-calendars/</d:href>
+                <d:href>http://mail.example.org/full-calendars/</d:href>
+                <d:href>/full-calendars/example.org/test</d:href></c:calendar-home-set>
+            </d:prop></d:propstat>
+            <d:propstat><d:prop><d:resourcetype><c:calendar/></d:resourcetype></d:prop>
+              <d:status>HTTP/1.1 403 Forbidden</d:status></d:propstat>
+          </d:response>
+          <d:response><d:href>tasks/</d:href><d:propstat><d:prop>
+            <d:resourcetype><d:collection/><c:calendar/></d:resourcetype>
+            <c:supported-calendar-component-set><c:comp name="VTODO"/></c:supported-calendar-component-set>
+          </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+          <d:response><d:href>shared/</d:href><d:propstat><d:prop>
+            <d:resourcetype><d:collection/><c:calendar/></d:resourcetype>
+            <d:current-user-privilege-set><d:privilege><d:read/></d:privilege></d:current-user-privilege-set>
+          </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+        </d:multistatus>)",base);
+        QVERIFY(result.valid && result.rejectedUrl);
+        QCOMPARE(result.homes,QList<QUrl>{QUrl("https://mail.example.org/full-calendars/example.org/test/")});
+        QCOMPARE(result.calendars.size(),1);
+        QCOMPARE(result.calendars.front().url,base.resolved(QUrl("shared/")));
+        QCOMPARE(result.calendars.front().access,Access::ReadOnly);
+        QVERIFY(!sameServer(QUrl("https://mail.example.org:8443/full-calendars/user/"),base));
+        QVERIFY(!sameServer(QUrl("https://mail.example.org/webmail/"),base));
+        QVERIFY(!sameServer(QUrl("https://user@mail.example.org/caldav/"),base));
+        QVERIFY(!parse("<multistatus><response>",base).valid);
+    }
+
+    void kerioSaveMeeting() {
+        class Reply final : public QNetworkReply {
+            QByteArray bytes;
+        public:
+            Reply(QObject *owner,const QNetworkRequest &request,int status,const QByteArray &body)
+                :QNetworkReply(owner),bytes(body) {
+                setRequest(request);
+                setUrl(request.url());
+                setAttribute(QNetworkRequest::HttpStatusCodeAttribute,status);
+                open(QIODevice::ReadOnly);
+                QTimer::singleShot(0,this,[this] {
+                    setFinished(true);
+                    emit finished();
+                });
+            }
+            void abort() override {}
+            qint64 readData(char *data,qint64 max) override {
+                if (bytes.isEmpty()) return -1;
+                const auto n=qMin<qint64>(max,bytes.size());
+                std::copy_n(bytes.constData(),n,data);
+                bytes.remove(0,n);
+                return n;
+            }
+        };
+        class Server final : public QNetworkAccessManager {
+        public:
+            const QString root="/caldav/users/example.org/test/";
+            const QString home="/full-calendars/example.org/test/";
+            const QString folder=home+"Личный календарь/";
+            QList<QByteArray> methods;
+            bool valid=true;
+            QNetworkReply *createRequest(Operation,const QNetworkRequest &req,QIODevice *out) override {
+                const auto method=req.attribute(QNetworkRequest::CustomVerbAttribute).toByteArray();
+                methods.append(method);
+                const auto path=req.url().path();
+                const auto body=out->readAll();
+                valid &= req.url().host()=="mail.example.org" && req.url().scheme()=="https";
+                if (method=="PUT") {
+                    valid &= path.startsWith(folder) && path.endsWith(".ics") && req.rawHeader("If-None-Match")=="*"
+                        && body.contains("SUMMARY:Review") && !body.contains("ATTENDEE")
+                        && body.contains("UID:"+req.url().fileName().chopped(4).toUtf8()+"\r\n");
+                    return new Reply(this,req,201,{});
+                }
+                QByteArray xml=R"(<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">)";
+                if (method=="PROPFIND" && path==root) {
+                    valid &= body.contains("calendar-home-set");
+                    xml+=R"(<d:response><d:href>/caldav/users/example.org/test/</d:href>
+                      <d:propstat><d:status>HTTP/1.1 200 OK</d:status><d:prop>
+                        <d:resourcetype><d:collection/><d:principal/></d:resourcetype>
+                        <d:current-user-principal><d:href>/caldav/users/example.org/test/</d:href></d:current-user-principal>
+                        <c:calendar-home-set><d:href>/full-calendars/example.org/test/</d:href></c:calendar-home-set>
+                      </d:prop></d:propstat><d:propstat><d:status>HTTP/1.1 403 Forbidden</d:status>
+                      <d:prop><d:current-user-privilege-set/></d:prop></d:propstat></d:response>)";
+                } else if (method=="PROPFIND" && path==home) {
+                    valid &= req.rawHeader("Depth")=="1";
+                    xml+="<d:response><d:href>"+QUrl(folder.chopped(1)).toEncoded()+"</d:href>";
+                    xml+=R"(<d:propstat><d:prop><d:displayname>Личный</d:displayname>
+                      <d:resourcetype><d:collection/><c:calendar/></d:resourcetype>
+                      <d:current-user-privilege-set><d:privilege><d:bind/></d:privilege></d:current-user-privilege-set>
+                      <c:supported-calendar-component-set><c:comp name="VEVENT"/></c:supported-calendar-component-set>
+                    </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>)";
+                } else valid &= method=="REPORT" && path==folder && body.contains("calendar-query");
+                return new Reply(this,req,207,xml+"</d:multistatus>");
+            }
+        } server;
+        QTimer poll;
+        bool confirmed=false, saved=false;
+        int ticks=0;
+        connect(&poll,&QTimer::timeout,&poll,[&] {
+            auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            if (++ticks>300) { dialog->accept(); return; }
+            if (auto *message=qobject_cast<QMessageBox*>(dialog)) {
+                if (message->icon()==QMessageBox::Question) {
+                    confirmed=server.methods.size()==3 && message->text().contains("Личный");
+                    message->button(QMessageBox::Yes)->click();
+                } else {
+                    saved=message->icon()==QMessageBox::Information;
+                    message->accept();
+                }
+            } else if (auto *button=dialog->findChild<QPushButton*>("calendarSave");
+                       button && button->isEnabled() && !confirmed) {
+                QTimer::singleShot(0,button,&QPushButton::click);
+            }
+        });
+        poll.start(10);
+        MailMessage letter;
+        letter.subject="Review";
+        Calendar::open(nullptr,"mail.example.org",{"mail.example.org","test","fixture","test"},letter,server);
+        QVERIFY(confirmed && saved && server.valid);
+        QCOMPARE(server.methods,QList<QByteArray>({"PROPFIND","PROPFIND","REPORT","PUT"}));
     }
 
     void mailCalendar() {

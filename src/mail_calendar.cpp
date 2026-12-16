@@ -1,4 +1,5 @@
 #include "mail_calendar.hpp"
+#include "mail_caldav.hpp"
 #include <QCalendarWidget>
 #include <QCheckBox>
 #include <QComboBox>
@@ -13,6 +14,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QSet>
 #include <QSpinBox>
 #include <QTimeEdit>
 #include <QTimeZone>
@@ -162,13 +164,6 @@ QByteArray Calendar::Meeting::ics(const QString &uid,const QString &organizer,bo
 }
 
 namespace {
-struct Collection { QString name; QUrl url; bool writable; };
-
-bool sameServer(const QUrl &url,const QUrl &base) {
-    return url.isValid() && url.scheme()=="https" && url.host()==base.host() &&
-        url.port(443)==base.port(443) && url.userInfo().isEmpty() && url.path().startsWith("/caldav/");
-}
-
 QString davError(int code, const QByteArray &body) {
     if (body.contains("need-privileges")) return "Нет прав на создание встреч. Выберите свой календарь.";
     if (body.contains("valid-calendar-data") || body.contains("valid-calendar-object-resource"))
@@ -185,36 +180,6 @@ QString davError(int code, const QByteArray &body) {
     case 507: return "Недостаточно места в ящике.";
     default: return "Проверьте доступность CalDAV по HTTPS.";
     }
-}
-
-QList<Collection> collections(const QByteArray &data,const QUrl &base) {
-    QList<Collection> result;
-    QXmlStreamReader xml(data);
-    while (!xml.atEnd()) {
-        xml.readNext();
-        if (!xml.isStartElement() || xml.name()!=u"response") continue;
-        QString name,href;
-        bool calendar=false,events=false,specified=false,privileges=false,writable=false;
-        while (!xml.atEnd()) {
-            xml.readNext();
-            if (xml.isEndElement() && xml.name()==u"response") break;
-            if (!xml.isStartElement()) continue;
-            if (xml.name()==u"href" && href.isEmpty()) href=xml.readElementText();
-            else if (xml.name()==u"displayname") name=xml.readElementText();
-            else if (xml.name()==u"calendar") calendar=true;
-            else if (xml.name()==u"privilege") privileges=true;
-            else if (xml.name()==u"bind" || xml.name()==u"write" || xml.name()==u"all") writable=true;
-            else if (xml.name()==u"comp") {
-                specified=true;
-                events |= xml.attributes().value("name")==u"VEVENT";
-            }
-        }
-        auto url=base.resolved(QUrl(href));
-        if (!calendar || (specified && !events) || href.isEmpty() || !sameServer(url,base)) continue;
-        if (!url.path().endsWith('/')) url.setPath(url.path()+"/");
-        result.append({name.isEmpty()?url.path().section('/',-2,-2):name,url,!privileges || writable});
-    }
-    return result;
 }
 
 QStringList agenda(const QByteArray &data) {
@@ -255,6 +220,11 @@ public:
 }
 
 void Calendar::open(QWidget *parent,QString host,MailAccount account,const MailMessage &letter) {
+    QNetworkAccessManager net;
+    open(parent,host,account,letter,net);
+}
+
+void Calendar::open(QWidget *parent,QString host,MailAccount account,const MailMessage &letter,QNetworkAccessManager &net) {
     CalendarDialog dialog(parent);
     dialog.setWindowTitle("Календарь Kerio · "+host);
     dialog.resize(920,580);
@@ -268,6 +238,8 @@ void Calendar::open(QWidget *parent,QString host,MailAccount account,const MailM
     email->setPlaceholderText("Ваш адрес в Kerio");
     auto *load=new QPushButton("Подключить");
     auto *folders=new QComboBox;
+    folders->setObjectName("calendarFolders");
+    folders->setPlaceholderText("Выберите календарь");
     folders->setMinimumWidth(180);
     auto *refresh=new QPushButton("Обновить");
     bar->addWidget(new QLabel("Ящик"));
@@ -303,6 +275,7 @@ void Calendar::open(QWidget *parent,QString host,MailAccount account,const MailM
     auto *notes=new QPlainTextEdit;
     auto *invite=new QCheckBox("Пригласить участников через Kerio");
     auto *save=new QPushButton("Сохранить в Kerio");
+    save->setObjectName("calendarSave");
     auto *dateLabel=new QLabel;
     auto *help=new QLabel;
     help->setWordWrap(true);
@@ -331,11 +304,11 @@ void Calendar::open(QWidget *parent,QString host,MailAccount account,const MailM
     form->addRow(policy);
     form->addRow(save);
     auto *status=new QLabel;
+    status->setObjectName("calendarStatus");
     status->setTextFormat(Qt::PlainText);
     status->setWordWrap(true);
     layout->addWidget(status);
 
-    QNetworkAccessManager net;
     auto writable=[&] { return folders->currentData(Qt::UserRole+1).toBool(); };
     auto busy=[&](bool active) {
         email->setEnabled(!active);
@@ -346,7 +319,7 @@ void Calendar::open(QWidget *parent,QString host,MailAccount account,const MailM
         save->setEnabled(!active && writable());
     };
     busy(false);
-    using Done=std::function<void(QByteArray)>;
+    using Done=std::function<void(const QByteArray &,const QUrl &)>;
     using Request=std::function<void(QUrl,QByteArray,QByteArray,Done,int)>;
     QString login=account.user;
     const auto uid=QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -372,7 +345,7 @@ void Calendar::open(QWidget *parent,QString host,MailAccount account,const MailM
             int code=reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
             const auto location=reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl();
             auto next=url.resolved(location);
-            if (attempts<3 && !location.isEmpty() && sameServer(next,url) && next!=url &&
+            if (attempts<3 && !location.isEmpty() && Dav::sameServer(next,url) && next!=url &&
                 (code==307 || code==308 || (!put && (code==301 || code==302)))) {
                 request(next,method,payload,done,attempts+1);
                 return;
@@ -395,7 +368,7 @@ void Calendar::open(QWidget *parent,QString host,MailAccount account,const MailM
                 if (put) QMessageBox::warning(&dialog,"Сохранение встречи",message);
                 return;
             }
-            done(data);
+            done(data,url);
         });
     };
     auto updateDay=[&] {
@@ -409,13 +382,62 @@ void Calendar::open(QWidget *parent,QString host,MailAccount account,const MailM
 <d:prop><c:calendar-data><c:expand start="%1" end="%2"/></c:calendar-data></d:prop>
 <c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:time-range start="%1" end="%2"/>
 </c:comp-filter></c:comp-filter></c:filter></c:calendar-query>)").arg(start,end);
-        request(folders->currentData().toUrl(),"REPORT",report.toUtf8(),[&](QByteArray data) {
+        request(folders->currentData().toUrl(),"REPORT",report.toUtf8(),[&](const QByteArray &data,const QUrl &) {
             events->addItems(agenda(data));
             if (!writable()) {
                 status->setText("Календарь только для чтения. Выберите другой календарь.");
                 return;
             }
-            status->setText(events->count()?QString("Встреч за день: %1").arg(events->count()):"На этот день встреч не найдено.");
+            status->setText(events->count()?QString("Встреч за день: %1").arg(events->count()):
+                "Календарь подключён. На этот день встреч нет. Можно создать встречу справа.");
+        },0);
+    };
+    QList<QUrl> pending;
+    QSet<QUrl> visited;
+    std::function<void()> discoverNext;
+    discoverNext=[&] {
+        const auto target=pending.takeFirst();
+        visited.insert(target);
+        request(target,"PROPFIND",R"(<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+<d:prop><d:current-user-principal/><c:calendar-home-set/><d:displayname/><d:resourcetype/>
+<d:current-user-privilege-set/><c:supported-calendar-component-set/></d:prop></d:propfind>)",
+                [&](const QByteArray &data,const QUrl &actual) {
+            visited.insert(actual);
+            const auto listing=Dav::parse(data,actual);
+            if (!listing.valid) {
+                status->setText("Kerio вернул некорректный список календарей CalDAV.");
+                return;
+            }
+            for (const auto &folder : listing.calendars) {
+                if (folders->findData(folder.url)>=0) continue;
+                const bool canSave=folder.access!=Dav::Access::ReadOnly;
+                const int i=folders->count();
+                folders->addItem(folder.name+(canSave?"":" (только чтение)"),folder.url);
+                folders->setItemData(i,canSave,Qt::UserRole+1);
+                if (canSave && (!writable() || folder.name.toLower()=="calendar" ||
+                                folder.name.toLower()=="календарь")) folders->setCurrentIndex(i);
+            }
+            auto enqueue=[&](const QUrl &url) {
+                if (!url.isEmpty() && !visited.contains(url) && !pending.contains(url) &&
+                    pending.size()+visited.size()<12) pending.append(url);
+            };
+            for (const auto &home : listing.homes) enqueue(home);
+            if (listing.homes.isEmpty() && !folders->count()) enqueue(listing.principal);
+            if (!pending.isEmpty()) {
+                discoverNext();
+                return;
+            }
+            if (folders->count()) {
+                if (folders->currentIndex()<0) folders->setCurrentIndex(0);
+                busy(false);
+                updateDay();
+            } else if (listing.rejectedUrl) {
+                status->setText("Kerio указал неподдерживаемый адрес календаря. Проверьте адрес сервера CalDAV.");
+            } else if (listing.denied) {
+                status->setText("Kerio не разрешил доступ к календарям. Проверьте права CalDAV.");
+            } else {
+                status->setText("Kerio не вернул календарей для встреч. Проверьте адрес ящика и доступ к CalDAV.");
+            }
         },0);
     };
     auto discover=[&] {
@@ -431,21 +453,9 @@ void Calendar::open(QWidget *parent,QString host,MailAccount account,const MailM
         base.setScheme("https");
         base.setHost(host);
         base.setPath("/caldav/users/"+self.section('@',1)+"/"+self.section('@',0,0)+"/");
-        request(base,"PROPFIND",R"(<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
-<d:prop><d:displayname/><d:resourcetype/><d:current-user-privilege-set/><c:supported-calendar-component-set/></d:prop></d:propfind>)",
-                [&,base](QByteArray data) {
-            int preferred=-1;
-            for (const auto &folder : collections(data,base)) {
-                const int i=folders->count();
-                folders->addItem(folder.name+(folder.writable?"":" (только чтение)"),folder.url);
-                folders->setItemData(i,folder.writable,Qt::UserRole+1);
-                if (folder.writable && (preferred<0 || folder.name.toLower()=="calendar" ||
-                                        folder.name.toLower()=="календарь")) preferred=i;
-            }
-            if (preferred>=0) folders->setCurrentIndex(preferred);
-            if (!folders->count()) status->setText("Календари не найдены. Проверьте адрес ящика Kerio.");
-            else updateDay();
-        },0);
+        pending={base};
+        visited.clear();
+        discoverNext();
     };
     updateDay();
     QObject::connect(email,&QLineEdit::textEdited,&dialog,[&] { folders->clear(); events->clear(); busy(false); });
@@ -483,7 +493,7 @@ void Calendar::open(QWidget *parent,QString host,MailAccount account,const MailM
         confirm.setDefaultButton(QMessageBox::Cancel);
         if (confirm.exec()!=QMessageBox::Yes) return;
         auto url=folders->currentData().toUrl().resolved(QUrl(uid+".ics"));
-        request(url,"PUT",draft.ics(uid,self,invite->isChecked()),[&](QByteArray) {
+        request(url,"PUT",draft.ics(uid,self,invite->isChecked()),[&](const QByteArray &,const QUrl &) {
             QMessageBox::information(&dialog,"Календарь Kerio","Сервер подтвердил сохранение встречи.");
             dialog.accept();
         },0);

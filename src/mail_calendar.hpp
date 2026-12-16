@@ -3,6 +3,8 @@
 #include <QDateTime>
 #include <QUrl>
 
+class QNetworkAccessManager;
+
 namespace Calendar {
 struct Meeting {
     QString subject, place, notes, attendees;
@@ -13,4 +15,5 @@ struct Meeting {
 };
 Meeting suggest(const MailMessage &letter, const QString &self, QDateTime now);
 void open(QWidget *parent, QString host, MailAccount account, const MailMessage &letter);
+void open(QWidget *parent, QString host, MailAccount account, const MailMessage &letter, QNetworkAccessManager &net);
 }
