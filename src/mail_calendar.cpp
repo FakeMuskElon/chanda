@@ -88,21 +88,56 @@ Calendar::Meeting Calendar::suggest(const MailMessage &letter,const QString &sel
         proposed = base.addDays((day-base.dayOfWeek()+7)%7);
     }
     if (proposed.isValid()) { date = proposed; m.foundDate = true; }
-    auto clock = find(text,R"(\b([01]?\d|2[0-3]):([0-5]\d)(?:\s*(?:–|—|-|до)\s*([01]?\d|2[0-3]):([0-5]\d))?\b)");
-    if (!clock.hasMatch()) clock = find(text,R"(\bв\s+([01]?\d|2[0-3])\s*(?:час\w*|ч\b|мск\b))");
+    // A quoted reply can contain the agreement, but mail delivery timestamps are not appointments.
+    const auto flags = QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption;
+    static const QRegularExpression clockPattern(
+        R"((?<![\d:./-])\b([01]?\d|2[0-3])\h*[:‐‑–—-]\h*([0-5]\d)(?![./-]\d{4})(?:\h*(?:–|—|-|до)\h*([01]?\d|2[0-3])\h*[:‐‑–—-]\h*([0-5]\d))?\b)",flags);
+    static const QRegularExpression zone(R"(^\h*[,()]?\h*(?:по\h+)?(?:мск|msk|москве|московскому\h+времени)\b)",flags);
+    static const QRegularExpression header(R"(^(?:от|дата|отправлено|отправлен|кому|копия|from|sent|date|to|cc)\h*:|(?:пишет|написал[аи]?|wrote)\h*:\h*$)",flags);
+    static const QRegularExpression agreed(R"((?:согласован[оа]?|договорились|подтверждаю|переносим|встречаемся|давайте|итого|подходит)\D{0,24}$)",flags);
+    static const QRegularExpression rejected(R"((?:^|\s)не\h+(?:в\h+)?$)",flags);
+    int best=-1;
+    QRegularExpressionMatch clock;
+    auto scan=[&](QString section,bool quoted) {
+        for (auto line : section.split('\n')) {
+            line.remove(QRegularExpression(R"(^[\s>]+)"));
+            if (header.match(line).hasMatch()) continue;
+            for (const auto &match : clockPattern.globalMatch(line)) {
+                auto before=line.left(match.capturedStart());
+                auto after=line.mid(match.capturedEnd());
+                if (rejected.match(before).hasMatch() || find(after,R"(^\s+не\s+(?:подходит|смогу|получится))").hasMatch()) continue;
+                const bool msk=zone.match(after).hasMatch() || find(before,R"(\bмск\h*[:—-]?\h*$)").hasMatch();
+                const int score=(agreed.match(before).hasMatch()?8:0)+(msk?4:0)+
+                    (find(before,R"(\b(?:в|на|с)\h*$)").hasMatch()?2:0);
+                if (score<=best) continue;
+                best=score;
+                clock=match;
+                m.moscow=msk;
+                m.quotedTime=quoted;
+            }
+        }
+    };
+    scan(source,false);
+    if (!clock.hasMatch()) {
+        clock=find(source,R"(\bв\s+([01]?\d|2[0-3])\s*(?:час\w*|ч\b|мск\b))");
+        if (clock.hasMatch()) m.moscow=find(source,R"(\bмск\b)").hasMatch();
+    }
+    if (!clock.hasMatch()) scan(m.subject,false);
+    if (!clock.hasMatch()) scan(letter.body.left(12000).mid(source.size()),true);
     if (clock.hasMatch()) {
-        time = QTime(clock.captured(1).toInt(),clock.captured(2).toInt());
-        m.foundTime = true;
+        time=QTime(clock.captured(1).toInt(),clock.captured(2).toInt());
+        m.foundTime=true;
+        if (!m.foundDate) date=now.date();
         if (!clock.captured(3).isEmpty()) {
-            int span = time.secsTo(QTime(clock.captured(3).toInt(),clock.captured(4).toInt()))/60;
-            if (span>0) m.minutes = span;
+            int span=time.secsTo(QTime(clock.captured(3).toInt(),clock.captured(4).toInt()))/60;
+            if (span>0) m.minutes=span;
         }
     }
     auto duration = find(text,R"(\b(\d{1,3})\s*мин(?:ут\w*)?\b)");
     if (duration.hasMatch() && duration.captured(1).toInt()>0 && clock.captured(3).isEmpty())
         m.minutes = duration.captured(1).toInt();
     m.start = QDateTime(date,time);
-    if (find(text,R"(\bмск\b)").hasMatch() && m.foundTime)
+    if (m.moscow)
         m.start = QDateTime(date,time,QTimeZone::fromSecondsAheadOfUtc(10800)).toLocalTime();
     m.place = find(text,R"((?:место(?: встречи)?|адрес|переговорная|ссылка|location)\s*:\s*([^\r\n]+))").captured(1).trimmed();
     if (m.place.isEmpty()) m.place = find(text,R"(https://[^\s<>]+)").captured();
@@ -127,7 +162,30 @@ QByteArray Calendar::Meeting::ics(const QString &uid,const QString &organizer,bo
 }
 
 namespace {
-struct Collection { QString name; QUrl url; };
+struct Collection { QString name; QUrl url; bool writable; };
+
+bool sameServer(const QUrl &url,const QUrl &base) {
+    return url.isValid() && url.scheme()=="https" && url.host()==base.host() &&
+        url.port(443)==base.port(443) && url.userInfo().isEmpty() && url.path().startsWith("/caldav/");
+}
+
+QString davError(int code, const QByteArray &body) {
+    if (body.contains("need-privileges")) return "Нет прав на создание встреч. Выберите свой календарь.";
+    if (body.contains("valid-calendar-data") || body.contains("valid-calendar-object-resource"))
+        return "Сервер отклонил формат события.";
+    if (body.contains("valid-organizer") || body.contains("organizer-allowed"))
+        return "Сервер не разрешил указанного организатора. Проверьте адрес ящика.";
+    switch (code) {
+    case 401: return "Сервер не принял учётные данные CalDAV. Проверьте логин почты и доступ к календарю.";
+    case 403: return "Доступ запрещён. Проверьте права на выбранный календарь.";
+    case 404: return "Адрес календаря не найден. Проверьте полный адрес ящика и нажмите «Подключить».";
+    case 405: return "Сервер не поддерживает эту операцию по адресу календаря.";
+    case 409: return "Конфликт данных. Обновите календарь перед повтором.";
+    case 412: return "Встреча уже может быть записана. Обновите список перед повтором.";
+    case 507: return "Недостаточно места в ящике.";
+    default: return "Проверьте доступность CalDAV по HTTPS.";
+    }
+}
 
 QList<Collection> collections(const QByteArray &data,const QUrl &base) {
     QList<Collection> result;
@@ -136,7 +194,7 @@ QList<Collection> collections(const QByteArray &data,const QUrl &base) {
         xml.readNext();
         if (!xml.isStartElement() || xml.name()!=u"response") continue;
         QString name,href;
-        bool calendar=false,events=false,specified=false;
+        bool calendar=false,events=false,specified=false,privileges=false,writable=false;
         while (!xml.atEnd()) {
             xml.readNext();
             if (xml.isEndElement() && xml.name()==u"response") break;
@@ -144,17 +202,17 @@ QList<Collection> collections(const QByteArray &data,const QUrl &base) {
             if (xml.name()==u"href" && href.isEmpty()) href=xml.readElementText();
             else if (xml.name()==u"displayname") name=xml.readElementText();
             else if (xml.name()==u"calendar") calendar=true;
+            else if (xml.name()==u"privilege") privileges=true;
+            else if (xml.name()==u"bind" || xml.name()==u"write" || xml.name()==u"all") writable=true;
             else if (xml.name()==u"comp") {
                 specified=true;
                 events |= xml.attributes().value("name")==u"VEVENT";
             }
         }
         auto url=base.resolved(QUrl(href));
-        if (!calendar || (specified && !events) || href.isEmpty() || url.host()!=base.host() ||
-            url.scheme()!="https" || url.port(443)!=base.port(443) || !url.userInfo().isEmpty() ||
-            !url.path().startsWith("/caldav/")) continue;
+        if (!calendar || (specified && !events) || href.isEmpty() || !sameServer(url,base)) continue;
         if (!url.path().endsWith('/')) url.setPath(url.path()+"/");
-        result.append({name.isEmpty()?url.path().section('/',-2,-2):name,url});
+        result.append({name.isEmpty()?url.path().section('/',-2,-2):name,url,!privileges || writable});
     }
     return result;
 }
@@ -254,6 +312,11 @@ void Calendar::open(QWidget *parent,QString host,MailAccount account,const MailM
     help->setText(letter.body.isEmpty() ? "Выберите день слева." :
         missing.isEmpty() ? "Проверьте данные из письма перед сохранением." :
         "В письме не найдены: "+missing.join(", ")+". Проверьте предложенные значения.");
+    if (draft.moscow)
+        help->setText(help->text()+" В письме: "+draft.start.toOffsetFromUtc(10800).toString("HH:mm")+" МСК.");
+    if (draft.quotedTime) help->setText(help->text()+" Время взято из цитаты.");
+    if (!draft.foundTime && !letter.body.isEmpty())
+        help->setText(help->text()+" Следующий полный час — пример, укажите время вручную.");
     form->addRow(help);
     form->addRow("Тема",title);
     form->addRow("Дата",dateLabel);
@@ -273,25 +336,30 @@ void Calendar::open(QWidget *parent,QString host,MailAccount account,const MailM
     layout->addWidget(status);
 
     QNetworkAccessManager net;
+    auto writable=[&] { return folders->currentData(Qt::UserRole+1).toBool(); };
     auto busy=[&](bool active) {
         email->setEnabled(!active);
         load->setEnabled(!active);
         folders->setEnabled(!active);
         refresh->setEnabled(!active && folders->count());
         day->setEnabled(!active);
-        save->setEnabled(!active && folders->count());
+        save->setEnabled(!active && writable());
     };
     busy(false);
-    auto request=[&](const QUrl &url,const QByteArray &method,const QByteArray &payload,
-                     std::function<void(QByteArray)> done) {
-        bool put=method=="PUT";
+    using Done=std::function<void(QByteArray)>;
+    using Request=std::function<void(QUrl,QByteArray,QByteArray,Done,int)>;
+    QString login=account.user;
+    const auto uid=QUuid::createUuid().toString(QUuid::WithoutBraces);
+    Request request;
+    request=[&](QUrl url,QByteArray method,QByteArray payload,Done done,int attempts) {
+        const bool put=method=="PUT";
         busy(true);
         dialog.saving=put;
         status->setText(put?"Сохраняю встречу…":"Загружаю календарь Kerio…");
         QNetworkRequest req(url);
         req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::ManualRedirectPolicy);
         req.setTransferTimeout(20000);
-        req.setRawHeader("Authorization","Basic "+(account.user+":"+account.password).toUtf8().toBase64());
+        req.setRawHeader("Authorization","Basic "+(login+":"+account.password).toUtf8().toBase64());
         req.setRawHeader("Content-Type",put?"text/calendar; charset=utf-8":"application/xml; charset=utf-8");
         if (put) req.setRawHeader("If-None-Match","*");
         else req.setRawHeader("Depth","1");
@@ -299,18 +367,35 @@ void Calendar::open(QWidget *parent,QString host,MailAccount account,const MailM
         QObject::connect(reply,&QNetworkReply::readyRead,reply,[reply] {
             if (reply->bytesAvailable()>8*1024*1024) reply->abort();
         });
-        QObject::connect(reply,&QNetworkReply::finished,&dialog,[&,reply,done,put] {
-            dialog.saving=false;
-            busy(false);
+        QObject::connect(reply,&QNetworkReply::finished,&dialog,[&,reply,done,put,url,method,payload,attempts] {
             reply->deleteLater();
             int code=reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-            if (reply->error()!=QNetworkReply::NoError || (put ? (code!=201 && code!=204) : code!=207)) {
-                status->setText(QString("Kerio CalDAV · %1. ").arg(code?QString::number(code):reply->errorString())+
-                    (put ? "Нет подтверждения записи. Проверьте календарь перед повтором." :
-                           "Проверьте адрес ящика и доступ к CalDAV по HTTPS."));
+            const auto location=reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl();
+            auto next=url.resolved(location);
+            if (attempts<3 && !location.isEmpty() && sameServer(next,url) && next!=url &&
+                (code==307 || code==308 || (!put && (code==301 || code==302)))) {
+                request(next,method,payload,done,attempts+1);
                 return;
             }
-            done(reply->readAll());
+            if (code==401 && method=="PROPFIND" && attempts<3 && login==account.user &&
+                !login.contains('@') && self.section('@',0,0).compare(login,Qt::CaseInsensitive)==0) {
+                login=self;
+                request(url,method,payload,done,attempts+1);
+                return;
+            }
+            dialog.saving=false;
+            busy(false);
+            const auto data=reply->readAll();
+            if (reply->error()!=QNetworkReply::NoError || (put ? (code!=200 && code!=201 && code!=204) : code!=207) ||
+                (put && (data.trimmed().startsWith('<') || reply->rawHeader("Content-Type").contains("text/html")))) {
+                auto reason=code ? QString("HTTP %1. ").arg(code)+davError(code,data) : reply->errorString();
+                auto message="Kerio · "+QString::fromLatin1(method)+" · "+reason;
+                if (put) message+=" Подтверждения записи нет. Проверьте календарь перед повтором.";
+                status->setText(message);
+                if (put) QMessageBox::warning(&dialog,"Сохранение встречи",message);
+                return;
+            }
+            done(data);
         });
     };
     auto updateDay=[&] {
@@ -326,8 +411,12 @@ void Calendar::open(QWidget *parent,QString host,MailAccount account,const MailM
 </c:comp-filter></c:comp-filter></c:filter></c:calendar-query>)").arg(start,end);
         request(folders->currentData().toUrl(),"REPORT",report.toUtf8(),[&](QByteArray data) {
             events->addItems(agenda(data));
+            if (!writable()) {
+                status->setText("Календарь только для чтения. Выберите другой календарь.");
+                return;
+            }
             status->setText(events->count()?QString("Встреч за день: %1").arg(events->count()):"На этот день встреч не найдено.");
-        });
+        },0);
     };
     auto discover=[&] {
         folders->clear();
@@ -343,12 +432,20 @@ void Calendar::open(QWidget *parent,QString host,MailAccount account,const MailM
         base.setHost(host);
         base.setPath("/caldav/users/"+self.section('@',1)+"/"+self.section('@',0,0)+"/");
         request(base,"PROPFIND",R"(<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
-<d:prop><d:displayname/><d:resourcetype/><c:supported-calendar-component-set/></d:prop></d:propfind>)",
+<d:prop><d:displayname/><d:resourcetype/><d:current-user-privilege-set/><c:supported-calendar-component-set/></d:prop></d:propfind>)",
                 [&,base](QByteArray data) {
-            for (const auto &folder : collections(data,base)) folders->addItem(folder.name,folder.url);
+            int preferred=-1;
+            for (const auto &folder : collections(data,base)) {
+                const int i=folders->count();
+                folders->addItem(folder.name+(folder.writable?"":" (только чтение)"),folder.url);
+                folders->setItemData(i,folder.writable,Qt::UserRole+1);
+                if (folder.writable && (preferred<0 || folder.name.toLower()=="calendar" ||
+                                        folder.name.toLower()=="календарь")) preferred=i;
+            }
+            if (preferred>=0) folders->setCurrentIndex(preferred);
             if (!folders->count()) status->setText("Календари не найдены. Проверьте адрес ящика Kerio.");
             else updateDay();
-        });
+        },0);
     };
     updateDay();
     QObject::connect(email,&QLineEdit::textEdited,&dialog,[&] { folders->clear(); events->clear(); busy(false); });
@@ -385,12 +482,11 @@ void Calendar::open(QWidget *parent,QString host,MailAccount account,const MailM
         confirm.setText(summary);
         confirm.setDefaultButton(QMessageBox::Cancel);
         if (confirm.exec()!=QMessageBox::Yes) return;
-        auto uid=QUuid::createUuid().toString(QUuid::WithoutBraces);
         auto url=folders->currentData().toUrl().resolved(QUrl(uid+".ics"));
         request(url,"PUT",draft.ics(uid,self,invite->isChecked()),[&](QByteArray) {
             QMessageBox::information(&dialog,"Календарь Kerio","Сервер подтвердил сохранение встречи.");
             dialog.accept();
-        });
+        },0);
     });
     discover();
     dialog.exec();
