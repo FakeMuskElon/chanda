@@ -1703,6 +1703,9 @@ private slots:
         QCOMPARE(letter.sender, "Иван <ivan@example.test>");
         QCOMPARE(letter.subject, "Тема 1");
         QCOMPARE(letter.body, "Hello mail!");
+        QCOMPARE(letter.attachments.size(), 1);
+        QCOMPARE(letter.attachments.first().bytes, "secret");
+        QVERIFY(!QJsonDocument(letter.json()).toJson().contains("secret"));
         QCOMPARE(letter.id(), MailMessage::fromJson(letter.json()).id());
         QCOMPARE(MailMessage::parse("Content-Type: text/html\n\n<p>Hi <b>Qt</b></p>").body, "Hi Qt");
         QCOMPARE(MailMessage::parse("Content-Transfer-Encoding: base64\n\nSGVsbG8=").body, "Hello");
@@ -1712,6 +1715,21 @@ private slots:
         client.open("example.test", 993, "user\r\nother", "x");
         QCOMPARE(failure.size(), 1);
         QVERIFY(!client.ready());
+    }
+
+    void mailAttachments() {
+        const auto letter = MailMessage::parse(
+            "Content-Type: multipart/mixed; boundary=a\r\n\r\n"
+            "--a\r\nContent-Disposition: attachment; filename*0*=utf-8''..%2F%D0%A2;\r\n"
+            " filename*1*=%D0%97.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\nAA0K/w==\r\n"
+            "--a\r\nContent-Type: application/octet-stream; name=\"../test.bin\"\r\n\r\n x\r\ny \r\n--a--");
+        QCOMPARE(letter.attachments.size(), 2);
+        QCOMPARE(letter.attachments[0].name, "ТЗ.pdf");
+        QCOMPARE(letter.attachments[0].bytes, QByteArray::fromHex("000d0aff"));
+        QCOMPARE(letter.attachments[1].name, "test.bin");
+        QCOMPARE(letter.attachments[1].bytes, " x\r\ny ");
+        QVERIFY(!letter.body.isEmpty());
+        QCOMPARE(letter.id(), MailMessage::fromJson(letter.json()).id());
     }
 
     void mailOutgoing() {
@@ -1796,7 +1814,11 @@ private slots:
         QTemporaryDir local;
         const auto path = local.filePath("letter.eml");
         const auto capture = local.filePath("request.json");
-        const auto bytes = "From: boss@example.test\r\nSubject: Test\r\n\r\nPrivate letter " + local.path().toUtf8();
+        const auto bytes = "From: boss@example.test\r\nSubject: Test\r\n"
+            "Content-Type: multipart/mixed; boundary=f\r\n\r\n--f\r\nContent-Type: text/plain\r\n\r\n"
+            "Private letter " + local.path().toUtf8() +
+            "\r\n--f\r\nContent-Disposition: attachment; filename=test.txt\r\n\r\nsample text"
+            "\r\n--f\r\nContent-Disposition: attachment; filename=test.txt\r\n\r\nsecond file\r\n--f--";
         QVERIFY(put(path, bytes));
         auto dir = MailTask::folder(MailMessage::parse(bytes));
         QVERIFY(!dir.exists());
@@ -1830,12 +1852,36 @@ private slots:
             QCOMPARE(window.findChildren<MailTab *>().size(), 1);
             QCOMPARE(mail->findChild<QPlainTextEdit *>("mailPreview")->toPlainText(), "Private letter " + local.path());
             QVERIFY(!dir.exists());
+            auto *items = mail->findChild<QListWidget *>("mailAttachments");
+            QVERIFY(items && items->isVisible());
+            QCOMPARE(items->count(), 2);
+            QCOMPARE(items->item(1)->checkState(), Qt::Unchecked);
+            bool viewed = false;
+            QTimer::singleShot(0, mail, [&] {
+                auto *dialog = mail->findChild<QDialog *>("attachmentPreview");
+                if (!dialog) return;
+                auto *text = dialog->findChild<QPlainTextEdit *>();
+                viewed = text && text->toPlainText() == "sample text";
+                dialog->reject();
+            });
+            mail->findChild<QPushButton *>("mailViewAttachment")->click();
+            QVERIFY(viewed);
+            items->item(0)->setCheckState(Qt::Checked);
             mail->findChild<QPushButton *>("mailSummary")->click();
             auto *tabs = window.findChild<QTabWidget *>("mainTabs");
             auto *chat = qobject_cast<Codex *>(tabs->currentWidget());
             QVERIFY(chat && chat->isMailTask());
             QVERIFY(chat->state()["draft"].toString().contains("выжимку"));
             QVERIFY(dir.exists("letter.json"));
+            QVERIFY(chat->state()["draft"].toString().contains("attachments/"));
+            const auto first = dir.filePath("attachments/1_test.txt");
+            QCOMPARE(get(first), "sample text");
+            QVERIFY(!dir.exists("attachments/2_test.txt"));
+            QVERIFY(put(first, "edited"));
+            QString error;
+            QVERIFY2(MailTask::create(MailMessage::parse(bytes), error), qPrintable(error));
+            QCOMPARE(get(first), "edited");
+            QCOMPARE(get(dir.filePath("attachments/2_test.txt")), "second file");
             QVERIFY(!QFileInfo::exists(capture));
             window.close();
             QVERIFY(!prefs.value("tabs").toByteArray().contains("Private letter"));

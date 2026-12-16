@@ -1,4 +1,5 @@
 #include "mail_message.hpp"
+#include "files.hpp"
 #include <QCryptographicHash>
 #include <QJsonDocument>
 #include <QRegularExpression>
@@ -14,6 +15,10 @@ QByteArray quotedPrintable(QByteArray data, bool header = false) {
     result.reserve(data.size());
     for (qsizetype i = 0; i < data.size(); ++i) {
         if (data[i] == '=' && i + 1 < data.size()) {
+            if (data[i + 1] == '\r' && i + 2 < data.size() && data[i + 2] == '\n') {
+                i += 2;
+                continue;
+            }
             if (data[i + 1] == '\n') {
                 ++i;
                 continue;
@@ -105,7 +110,7 @@ Headers headers(const QByteArray &data) {
     Headers fields;
     QByteArray key;
     for (const auto &line : data.left(128 * 1024).split('\n')) {
-        if (line.isEmpty())
+        if (line.isEmpty() || line == "\r")
             break;
         if (line.startsWith(' ') || line.startsWith('\t')) {
             if (!key.isEmpty())
@@ -127,55 +132,93 @@ QByteArray parameter(const QByteArray &contentType, const QString &name) {
     return (match.captured(1) + match.captured(2)).toLatin1();
 }
 
+QString fileName(const QByteArray &field, const QString &key) {
+    auto encoded = parameter(field, key + "\\*");
+    if (encoded.isEmpty()) {
+        for (int i = 0; i < 32; ++i) {
+            const auto part = parameter(field, key + "\\*" + QString::number(i) + "\\*?");
+            if (part.isEmpty()) break;
+            encoded += part;
+        }
+    }
+    if (encoded.isEmpty())
+        return headerText(parameter(field, key));
+    const auto first = encoded.indexOf('\'');
+    const auto last = first < 0 ? -1 : encoded.indexOf('\'', first + 1);
+    return decode(QByteArray::fromPercentEncoding(encoded.mid(last + 1)),
+                  last < 0 ? QByteArray() : encoded.left(first));
+}
+
 struct Body {
     QString text;
     bool html = false;
 };
 
-Body extract(const QByteArray &data, int depth, int &budget) {
-    const auto pos = data.indexOf("\n\n");
+Body extract(const QByteArray &data, int depth, int &budget, QList<MailAttachment> &files) {
+    static const QRegularExpression separator("\\r?\\n\\r?\\n");
+    const auto split = separator.match(QString::fromLatin1(data.left(128 * 1024)));
+    const auto pos = split.capturedStart();
     if (pos < 0 || depth > 10 || --budget < 0)
         return {};
     const auto fields = headers(data.left(pos));
     const auto type = fields.value("content-type", "text/plain");
     const auto mime = type.split(';').first().trimmed().toLower();
-    if (fields.value("content-disposition").toLower().startsWith("attachment") ||
-        !parameter(type, "name").isEmpty())
-        return {};
-    auto bytes = data.mid(pos + 2);
-    if (mime.startsWith("multipart/")) {
+    const auto disposition = fields.value("content-disposition");
+    auto name = fileName(disposition, "filename");
+    if (name.isEmpty()) name = fileName(type, "name");
+    const bool attached = !name.isEmpty() || disposition.toLower().startsWith("attachment");
+    auto bytes = data.mid(split.capturedEnd());
+    if (!attached && mime.startsWith("multipart/")) {
         const auto boundary = parameter(type, "boundary");
         if (boundary.isEmpty() || boundary.size() > 200)
             return {};
-        const auto marker = "\n--" + boundary;
-        bytes.prepend('\n');
-        auto from = bytes.indexOf(marker);
+        const auto marker = "--" + boundary;
+        qsizetype start = -1;
         Body fallback;
-        while (from >= 0 && budget > 0) {
-            from += marker.size();
-            if (bytes.mid(from, 2) == "--")
-                break;
-            const auto next = bytes.indexOf(marker, from);
-            if (next < 0)
-                break;
-            auto part = extract(bytes.mid(from, next - from).trimmed(), depth + 1, budget);
-            if (!part.text.isEmpty()) {
-                if (!part.html)
-                    return part;
-                if (fallback.text.isEmpty())
-                    fallback = part;
+        for (qsizetype i = 0; i < bytes.size() && budget > 0;) {
+            const auto end = bytes.indexOf('\n', i);
+            if (QByteArrayView(bytes).sliced(i).startsWith(marker)) {
+                const auto line = bytes.mid(i, end < 0 ? -1 : end - i).trimmed();
+                if (line == marker || line == marker + "--") {
+                    if (start >= 0) {
+                        auto stop = i - 1;
+                        if (stop > start && bytes[stop - 1] == '\r') --stop;
+                        auto part = extract(bytes.mid(start, qMax<qsizetype>(0, stop - start)),
+                                            depth + 1, budget, files);
+                        if (!part.text.isEmpty() && (fallback.text.isEmpty() || (fallback.html && !part.html)))
+                            fallback = part;
+                    }
+                    if (line != marker) break;
+                    start = end + 1;
+                }
             }
-            from = next;
+            if (end < 0) break;
+            i = end + 1;
         }
         return fallback;
     }
-    if (mime != "text/plain" && mime != "text/html")
-        return {};
     const auto encoding = fields.value("content-transfer-encoding").toLower();
     if (encoding == "base64")
         bytes = QByteArray::fromBase64(bytes);
     else if (encoding == "quoted-printable")
         bytes = quotedPrintable(bytes);
+    if (attached || mime.startsWith("image/") || mime == "message/rfc822" ||
+        (depth && mime.startsWith("application/"))) {
+        name = name.replace('\\', '/').section('/', -1).trimmed();
+        name.replace(QRegularExpression(R"([\p{Cc}\p{Cf}:*?"<>|])"), "_");
+        const int number = int(files.size()) + 1;
+        if (!Files::validName(name) || name.toUtf8().size() > 200) {
+            static const QHash<QByteArray, QString> extensions = {
+                {"text/plain", "txt"}, {"image/png", "png"}, {"image/jpeg", "jpg"},
+                {"application/pdf", "pdf"}, {"message/rfc822", "eml"}};
+            name = QString("file-%1.").arg(number) + extensions.value(mime, "bin");
+        }
+        files.append({name, bytes, number});
+        return {};
+    }
+    if (mime != "text/plain" && mime != "text/html")
+        return {};
+    bytes.replace("\r\n", "\n");
     auto charset = parameter(type, "charset");
     if (mime == "text/html" && charset.isEmpty()) {
         static const QRegularExpression meta(R"(<meta\b[^>]*\bcharset\s*=\s*['"]?([\w-]+))",
@@ -195,24 +238,34 @@ Body extract(const QByteArray &data, int depth, int &budget) {
 MailMessage MailMessage::parse(const QByteArray &raw) {
     if (raw.size() > maxBytes)
         return {};
-    auto data = raw;
-    data.replace("\r\n", "\n");
-    const auto fields = headers(data);
+    const auto fields = headers(raw);
     int parts = 100;
-    return {headerText(fields.value("subject")), headerText(fields.value("from")),
-            headerText(fields.value("date")), extract(data, 0, parts).text,
+    QList<MailAttachment> files;
+    auto body = extract(raw, 0, parts, files).text;
+    if (body.isEmpty() && !files.isEmpty())
+        body = "[Письмо без текста с вложениями]";
+    MailMessage letter{headerText(fields.value("subject")), headerText(fields.value("from")),
+            headerText(fields.value("date")), body,
             headerText(fields.value("to")), headerText(fields.value("cc")),
             headerText(fields.value("reply-to")), headerText(fields.value("message-id"))};
+    if (!files.isEmpty()) {
+        letter.attachments = std::move(files);
+        letter.attachmentKey = QString::fromLatin1(QCryptographicHash::hash(raw, QCryptographicHash::Sha256).toHex());
+    }
+    return letter;
 }
 
 QJsonObject MailMessage::json() const {
-    return {{"subject", subject}, {"sender", sender}, {"date", date}, {"body", body}, {"to", to}, {"cc", cc},
+    QJsonObject result{{"subject", subject}, {"sender", sender}, {"date", date}, {"body", body}, {"to", to}, {"cc", cc},
             {"replyTo", replyTo}, {"messageId", messageId}};
+    if (!attachmentKey.isEmpty()) result.insert("attachmentKey", attachmentKey);
+    return result;
 }
 
 MailMessage MailMessage::fromJson(const QJsonObject &obj) {
     return {obj["subject"].toString(), obj["sender"].toString(), obj["date"].toString(), obj["body"].toString(),
-            obj["to"].toString(), obj["cc"].toString(), obj["replyTo"].toString(), obj["messageId"].toString()};
+            obj["to"].toString(), obj["cc"].toString(), obj["replyTo"].toString(), obj["messageId"].toString(),
+            false, {}, obj["attachmentKey"].toString()};
 }
 
 QString MailMessage::topic() const {

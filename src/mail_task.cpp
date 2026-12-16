@@ -1,5 +1,6 @@
 #include "mail_task.hpp"
 #include "assistant.hpp"
+#include "files.hpp"
 #include <QJsonDocument>
 #include <QSaveFile>
 
@@ -39,12 +40,42 @@ bool MailTask::create(const MailMessage &letter, QString &error) {
     }
     const auto file = dir.filePath("letter.json");
     if (QFileInfo::exists(file)) {
-        if (read(dir).id() == letter.id())
-            return true;
-        error = "Копия письма повреждена. Проверьте " + file;
+        if (read(dir).id() != letter.id()) {
+            error = "Копия письма повреждена. Проверьте " + file;
+            return false;
+        }
+    } else if (!writeJson(file, letter.json(), error)) {
         return false;
     }
-    return writeJson(file, letter.json(), error);
+    if (letter.attachments.isEmpty()) return true;
+    const QDir output(dir.filePath("attachments"));
+    const QFileInfo target(output.absolutePath());
+    if (target.isSymLink() || target.isJunction() || !output.mkpath(".") ||
+        dir.relativeFilePath(output.canonicalPath()) != "attachments") {
+        error = "Папка вложений недоступна.";
+        return false;
+    }
+    for (const auto &part : letter.attachments) {
+        const auto name = QString::number(part.number) + "_" + part.name;
+        const QFileInfo dest(output.filePath(name));
+        if (!Files::validName(name) || dest.isSymLink() || dest.isJunction()) {
+            error = "Недопустимый путь вложения.";
+            return false;
+        }
+        // Keep any edits made during an earlier session.
+        if (dest.isFile()) continue;
+        QFile copy(dest.filePath());
+        if (!copy.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+            error = "Не удалось создать файл вложения: " + copy.errorString();
+            return false;
+        }
+        if (copy.write(part.bytes) != part.bytes.size() || !copy.flush()) {
+            error = "Не удалось записать вложение: " + copy.errorString();
+            copy.remove();
+            return false;
+        }
+    }
+    return true;
 }
 
 MailMessage MailTask::read(const QDir &dir) {

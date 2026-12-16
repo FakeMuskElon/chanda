@@ -66,6 +66,9 @@ private:
     ImapClient *imap;
     int section = 0;
     QListWidget *list;
+    QWidget *attachmentPanel;
+    QListWidget *attachments;
+    void showAttachment(bool save);
     QLineEdit *search;
     QPlainTextEdit *preview;
     QLabel *title, *details, *notice, *privacy;

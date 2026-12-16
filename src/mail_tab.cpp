@@ -3,6 +3,11 @@
 #include "codex_source.hpp"
 #include "imap_client.hpp"
 #include "mail_task.hpp"
+#include "files.hpp"
+#include <QSaveFile>
+#include <QTemporaryDir>
+#include <QDesktopServices>
+#include <QUrl>
 
 #include <QApplication>
 #include <QComboBox>
@@ -34,7 +39,7 @@
 #include <QVBoxLayout>
 
 namespace {
-enum Section { Inbox, Files, Tasks };
+enum Section { Inbox, LocalLetters, Tasks };
 enum MailRole { DateRole = Qt::UserRole + 4, UnreadRole, CountRole };
 
 class MailCard final : public QStyledItemDelegate {
@@ -194,6 +199,25 @@ MailTab::MailTab(QWidget *parent) : QWidget(parent), imap(new ImapClient(this)) 
     preview->setReadOnly(true);
     preview->setPlaceholderText("Выберите письмо или задачу слева");
     reader->addWidget(preview, 1);
+    attachmentPanel = new QWidget(right);
+    auto *panel = new QGridLayout(attachmentPanel);
+    panel->setContentsMargins(0,0,0,0);
+    panel->addWidget(new QLabel("Вложения · отметьте файлы для задачи"),0,0,1,2);
+    attachments = new QListWidget(attachmentPanel);
+    attachments->setObjectName("mailAttachments");
+    attachments->setMaximumHeight(96);
+    panel->addWidget(attachments,1,0,2,1);
+    auto *view = new QPushButton("Посмотреть");
+    view->setObjectName("mailViewAttachment");
+    auto *save = new QPushButton("Сохранить…");
+    save->setObjectName("mailSaveAttachment");
+    panel->addWidget(view,1,1);
+    panel->addWidget(save,2,1);
+    connect(view,&QPushButton::clicked,this,[this] { showAttachment(false); });
+    connect(save,&QPushButton::clicked,this,[this] { showAttachment(true); });
+    connect(attachments,&QListWidget::itemDoubleClicked,this,[this] { showAttachment(false); });
+    attachmentPanel->hide();
+    reader->addWidget(attachmentPanel);
     auto *actions = new QGridLayout;
     summary = new QPushButton("Выжимка", right);
     reply = new QPushButton("Черновик ответа", right);
@@ -493,7 +517,7 @@ bool MailTab::importFile(const QString &path) {
     }
     files.prepend(letter);
     folders->setCurrentItem(folders->topLevelItem(1));
-    section = Files;
+    section = LocalLetters;
     search->clear();
     reload();
     for (int row = 0; row < list->count(); ++row) {
@@ -505,7 +529,7 @@ bool MailTab::importFile(const QString &path) {
             break;
         }
     }
-    notice->setText("Открыто локальное письмо. Вложения не загружаются.");
+    notice->setText("Открыто локальное письмо.");
     return true;
 }
 
@@ -587,7 +611,7 @@ void MailTab::changeFolder() {
     const auto wire=item->data(0,Qt::UserRole).toByteArray();
     search->clear();
     selectedUid=0;
-    if (index==Files || index==Tasks) {
+    if (index==LocalLetters || index==Tasks) {
         section = index;
         reload();
         return;
@@ -617,9 +641,9 @@ void MailTab::reload() {
         return;
     }
     QList<int> indices;
-    for (int i=0; i<(mode==Files ? files.size() : inbox.size()); ++i) indices.append(i);
+    for (int i=0; i<(mode==LocalLetters ? files.size() : inbox.size()); ++i) indices.append(i);
     const auto letterAt=[&](int i) -> const MailMessage & {
-        return mode==Files ? files.at(i) : inbox.at(i).second;
+        return mode==LocalLetters ? files.at(i) : inbox.at(i).second;
     };
     const int sort=order->currentIndex();
     std::stable_sort(indices.begin(),indices.end(),[&](int a,int b) {
@@ -659,7 +683,7 @@ void MailTab::reload() {
     if (restored) select();
     else { selectedUid=0; display({}); }
     more->setVisible(mode==Inbox && inbox.size()>=limit && limit<2000);
-    notice->setText(mode==Files ? "Файлы на этом ПК" : connected ?
+    notice->setText(mode==LocalLetters ? "Файлы на этом ПК" : connected ?
         QString("Писем: %1   ·   Обновлено в %2").arg(inbox.size()).arg(QTime::currentTime().toString("hh:mm")) :
         "Подключите ящик IMAP или откройте файл .eml.");
     filter();
@@ -684,7 +708,7 @@ void MailTab::select() {
     int currentIndex=0;
     for (const auto &value : row->data(Qt::UserRole+2).toList()) {
         const int i=value.toInt();
-        const auto &letter=section==Files ? files.at(i) : inbox.at(i).second;
+        const auto &letter=section==LocalLetters ? files.at(i) : inbox.at(i).second;
         if (section==Inbox && selectedUid==inbox.at(i).first) currentIndex=members->count();
         members->addItem(letter.date+" · "+letter.sender,i);
     }
@@ -696,7 +720,7 @@ void MailTab::select() {
 void MailTab::showMember() {
     if (members->currentIndex()<0) return;
     int i=members->currentData().toInt();
-    if (section==Files) display(files.value(i));
+    if (section==LocalLetters) display(files.value(i));
     else if (imap->ready() && section==Inbox && i<inbox.size()) {
         auto uid=inbox.at(i).first;
         if (selectedUid==uid && !current.body.isEmpty()) return;
@@ -731,15 +755,88 @@ void MailTab::compose(Compose::Mode mode,MailMessage letter,QString answer) {
     composing=false;
 }
 
+void MailTab::showAttachment(bool save) {
+    const int row = attachments->currentRow();
+    if (row < 0 || row >= current.attachments.size()) return;
+    const auto part = current.attachments.at(row);
+    if (!::Files::validName(part.name)) return;
+    QTemporaryDir temp;
+    if (!save && !temp.isValid()) {
+        notice->setText("Не удалось создать папку предпросмотра.");
+        return;
+    }
+    const auto path = save ? QFileDialog::getSaveFileName(this, "Сохранить вложение", part.name)
+                           : temp.filePath("preview_" + part.name);
+    if (path.isEmpty()) return;
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(part.bytes) != part.bytes.size() || !file.commit()) {
+        QMessageBox::warning(this, "Вложения", file.errorString());
+        return;
+    }
+    if (save) {
+        notice->setText("Сохранено: " + QDir::toNativeSeparators(path));
+        return;
+    }
+    ::Files::Entry entry;
+    entry.path = path;
+    entry.name = part.name;
+    entry.size = part.bytes.size();
+    const auto content = ::Files::preview({}, entry);
+    QDialog dialog(this);
+    dialog.setObjectName("attachmentPreview");
+    dialog.setWindowTitle(part.name);
+    dialog.resize(740, 540);
+    auto *layout = new QVBoxLayout(&dialog);
+    if (!content.image.isNull()) {
+        auto *picture = new QLabel(&dialog);
+        picture->setAlignment(Qt::AlignCenter);
+        picture->setPixmap(QPixmap::fromImage(content.image).scaled(700,460,Qt::KeepAspectRatio,Qt::SmoothTransformation));
+        layout->addWidget(picture,1);
+    } else {
+        auto *text = new QPlainTextEdit(&dialog);
+        text->setReadOnly(true);
+        text->setPlainText(content.text);
+        layout->addWidget(text,1);
+    }
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
+    connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    const QStringList docs{"pdf","docx","xlsx","pptx","odt","ods"};
+    if (docs.contains(QFileInfo(path).suffix().toLower())) {
+        auto *open = buttons->addButton("Открыть в приложении…", QDialogButtonBox::ActionRole);
+        connect(open,&QPushButton::clicked,&dialog,[&,path,open] {
+            if (QMessageBox::question(&dialog, "Вложение", "Открыть временную копию во внешней программе? "
+                "Продолжайте, только если доверяете отправителю. Для правок сохраните отдельную копию.",
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+            if (QDesktopServices::openUrl(QUrl::fromLocalFile(path))) {
+                temp.setAutoRemove(false);
+                connect(this,&QObject::destroyed,[path] {
+                    if (QFile::remove(path)) QDir().rmdir(QFileInfo(path).absolutePath());
+                });
+                open->setEnabled(false);
+            } else QMessageBox::warning(&dialog,"Вложение","Не удалось открыть документ.");
+        });
+    }
+    layout->addWidget(buttons);
+    dialog.exec();
+}
+
 void MailTab::display(const MailMessage &letter) {
     current = letter;
     title->setText(letter.body.isEmpty() ? letter.subject : subject(letter));
     details->setText(letter.sender + "   ·   " + letter.date +
                      (letter.to.isEmpty() ? QString() : "\nКому: " + letter.to.left(180)) +
                      (letter.cc.isEmpty() ? QString() : "\nКопия: " + letter.cc.left(140)));
+    attachments->clear();
+    for (const auto &part : letter.attachments) {
+        auto *item = new QListWidgetItem(part.name + "  ·  " + QLocale().formattedDataSize(part.bytes.size()), attachments);
+        item->setCheckState(Qt::Unchecked);
+        item->setToolTip("Отметьте, чтобы скопировать в папку задачи Codex");
+    }
+    attachments->setCurrentRow(0);
+    attachmentPanel->setVisible(!letter.attachments.isEmpty());
     preview->setPlainText(letter.body);
     preview->setPlaceholderText(!letter.subject.isEmpty() || !letter.sender.isEmpty() ?
-        "Не удалось извлечь текст письма. Вложения и зашифрованные письма не поддерживаются." :
+        "Не удалось извлечь текст письма. Возможно, оно зашифровано." :
         "Выберите письмо или задачу слева");
 
     updateActions();
@@ -748,6 +845,10 @@ void MailTab::display(const MailMessage &letter) {
 MailMessage MailTab::taskLetter() const {
     auto value=current;
     value.body.truncate(CodexSource::textLimit);
+    value.attachments.clear();
+    for (int i = 0; i < attachments->count(); ++i)
+        if (attachments->item(i)->checkState() == Qt::Checked)
+            value.attachments.append(current.attachments.at(i));
     return value;
 }
 
