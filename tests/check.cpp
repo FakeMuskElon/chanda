@@ -1810,6 +1810,32 @@ private slots:
         QVERIFY(checked);
     }
 
+    void mailComposeFocus() {
+        MailMessage letter;
+        letter.sender = "contact@example.org";
+        for (auto mode : {Compose::New,Compose::Forward,Compose::Reply,Compose::All}) {
+            bool correct = false;
+            QTimer::singleShot(0,qApp,[&] {
+                auto *editor = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                if (!editor) return;
+                auto *from = editor->findChild<QLineEdit*>("outgoingFrom");
+                auto *show = editor->findChild<QToolButton*>("showMailSender");
+                auto *focus = editor->focusWidget();
+                const bool reply = mode==Compose::Reply || mode==Compose::All;
+                correct = focus && focus->objectName()==(reply ? "outgoingBody" : "outgoingTo") &&
+                          from && !from->isVisible() && show && show->isVisible();
+                if (correct) {
+                    show->click();
+                    correct = from->isVisible() && editor->focusWidget()==from && from->text()=="me@example.org";
+                }
+                editor->reject();
+            });
+            Compose::open(nullptr,{"mail.example.org","me","","me@example.org"},mode,letter,"",
+                          [](const QByteArray&){QFAIL("unexpected send");});
+            QVERIFY(correct);
+        }
+    }
+
     void mailForwardShortLogin() {
         MailMessage letter;
         letter.subject = "Проверка";
@@ -1822,7 +1848,7 @@ private slots:
             auto *from = editor->findChild<QLineEdit*>("outgoingFrom");
             auto *to = editor->findChild<QLineEdit*>("outgoingTo");
             auto *review = editor->findChild<QPushButton*>("reviewMail");
-            if (!from || !to || !review || from->text()!="tester@example.org") {
+            if (!from || !from->isVisible() || !to || editor->focusWidget()!=to || !review || from->text()!="tester@example.org") {
                 editor->reject();
                 return;
             }

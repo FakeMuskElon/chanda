@@ -6,6 +6,7 @@
 #include <QStyle>
 #include <QAction>
 #include <QToolTip>
+#include <QToolButton>
 #include <QSet>
 #include <QDialog>
 #include <QFormLayout>
@@ -328,6 +329,7 @@ void Compose::open(QWidget *parent, const MailAccount &account, Mode mode, const
     auto *from = new QLineEdit(&dialog);
     from->setObjectName("outgoingFrom");
     from->setPlaceholderText("Ваш полный адрес, например name@example.org");
+    bool suggested = false;
     auto sender = account.from.trimmed();
     if (sender.isEmpty()) sender = account.user.trimmed();
     if (!sender.contains('@') && sender == account.user &&
@@ -336,6 +338,7 @@ void Compose::open(QWidget *parent, const MailAccount &account, Mode mode, const
         const auto candidate = sender + "@" + account.host.mid(5);
         if (address.match(candidate).captured() == candidate) {
             sender = candidate;
+            suggested = true;
             auto *note = new QLabel("Проверьте «От кого». Адрес предложен по логину и имени почтового сервера.",&dialog);
             note->setWordWrap(true);
             form->addRow(note);
@@ -354,7 +357,24 @@ void Compose::open(QWidget *parent, const MailAccount &account, Mode mode, const
     recipientPicker(to,cc,contacts,from);
     recipientPicker(cc,to,contacts,from);
     form->addRow("Кому",to);
-    form->addRow("Копия",cc);
+    auto *copyRow = new QHBoxLayout;
+    copyRow->addWidget(cc);
+    auto *showSender = new QToolButton(&dialog);
+    showSender->setObjectName("showMailSender");
+    showSender->setText("От кого");
+    showSender->setToolTip("Изменить адрес отправителя");
+    copyRow->addWidget(showSender);
+    form->addRow("Копия",copyRow);
+    auto revealSender = [=] {
+        form->setRowVisible(from,true);
+        showSender->hide();
+        from->setFocus();
+        from->selectAll();
+    };
+    QObject::connect(showSender,&QToolButton::clicked,&dialog,revealSender);
+    const bool showFrom = suggested || sender.isEmpty() || sender.size()>254 || address.match(sender).captured()!=sender;
+    form->setRowVisible(from,showFrom);
+    showSender->setVisible(!showFrom);
     form->addRow("Тема",subject);
     form->addRow(body);
     const bool responding = mode == Reply || mode == All;
@@ -480,8 +500,7 @@ void Compose::open(QWidget *parent, const MailAccount &account, Mode mode, const
         if (!error.isEmpty()) {
             report(error);
             if (mail.from.isEmpty() || mail.from.size()>254 || address.match(mail.from).captured()!=mail.from) {
-                from->setFocus();
-                from->selectAll();
+                revealSender();
             }
             return;
         }
@@ -509,6 +528,7 @@ void Compose::open(QWidget *parent, const MailAccount &account, Mode mode, const
         QObject::connect(buttons,&QDialogButtonBox::rejected,&confirm,&QDialog::reject);
         if (confirm.exec()!=QDialog::Accepted) return;
         dialog.sending=true;
+        showSender->setEnabled(false);
         for (auto *button : {send,add,original,remove}) button->setEnabled(false);
         for (auto *edit : {from,to,cc,subject}) edit->setReadOnly(true);
         body->setReadOnly(true);
@@ -519,6 +539,7 @@ void Compose::open(QWidget *parent, const MailAccount &account, Mode mode, const
         watcher.setFuture(QtConcurrent::run([account,mail]{return submit(account,mail);}));
         loop.exec();
         dialog.sending=false;
+        showSender->setEnabled(true);
         error = watcher.result();
         if (error.isEmpty()) {
             sent(mail.bytes);
@@ -531,5 +552,9 @@ void Compose::open(QWidget *parent, const MailAccount &account, Mode mode, const
             remove->setEnabled(!parts.isEmpty());
         }
     });
+    if (responding && !to->text().isEmpty())
+        body->setFocus();
+    else
+        to->setFocus();
     dialog.exec();
 }
