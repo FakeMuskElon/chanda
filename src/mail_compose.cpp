@@ -11,6 +11,7 @@
 #include <QFormLayout>
 #include <QFutureWatcher>
 #include <QLabel>
+#include <QMessageBox>
 #include <QLineEdit>
 #include <QDialogButtonBox>
 #include <QVBoxLayout>
@@ -62,7 +63,7 @@ Mailboxes parseAddresses(const QString &header) {
     return values;
 }
 
-void recipientPicker(QLineEdit *field, QLineEdit *other, const Compose::Contacts &book, const QString &self) {
+void recipientPicker(QLineEdit *field, QLineEdit *other, const Compose::Contacts &book, QLineEdit *self) {
     field->setPlaceholderText("Имя или адрес, через запятую");
     auto *picker = new QCompleter(field);
     picker->setWidget(field);
@@ -89,7 +90,7 @@ void recipientPicker(QLineEdit *field, QLineEdit *other, const Compose::Contacts
             picker->popup()->hide();
             return;
         }
-        const auto excluded = Compose::addresses(text.left(start) + "," + text.mid(end) + "," + other->text() + "," + self);
+        const auto excluded = Compose::addresses(text.left(start) + "," + text.mid(end) + "," + other->text() + "," + self->text());
         const auto options = book.suggestions(excluded);
         if (all && options.isEmpty()) {
             QToolTip::showText(field->mapToGlobal(field->rect().bottomLeft()),"Нет других контактов из переписки",field);
@@ -170,7 +171,7 @@ QString OutgoingMail::prepare() {
         const auto m = address.match(value);
         return m.hasMatch() && m.captured() == value && value.size() <= 254;
     };
-    if (!valid(from)) return "Проверьте адрес отправителя.";
+    if (!valid(from)) return "В поле «От кого» укажите полный адрес своей почты, например name@example.org. Одного логина недостаточно.";
     if (subject.contains('\r') || subject.contains('\n') || subject.trimmed().isEmpty() || body.trimmed().isEmpty())
         return "Заполните тему и текст письма.";
     for (auto field : {&to, &cc}) {
@@ -250,9 +251,27 @@ void Compose::open(QWidget *parent, const MailAccount &account, Mode mode, const
         bool sending = false;
         void reject() override { if (!sending) QDialog::reject(); }
     } dialog(parent);
-    dialog.setWindowTitle("Письмо · " + account.from);
+    dialog.setWindowTitle("Письмо · " + account.user);
     dialog.resize(680,520);
     auto *form = new QFormLayout(&dialog);
+    auto *from = new QLineEdit(&dialog);
+    from->setObjectName("outgoingFrom");
+    from->setPlaceholderText("Ваш полный адрес, например name@example.org");
+    auto sender = account.from.trimmed();
+    if (sender.isEmpty()) sender = account.user.trimmed();
+    if (!sender.contains('@') && sender == account.user &&
+        QRegularExpression(R"(^[a-zA-Z0-9._%+'-]+$)").match(sender).hasMatch() &&
+        account.host.startsWith("mail.",Qt::CaseInsensitive) && account.host.count('.') >= 2) {
+        const auto candidate = sender + "@" + account.host.mid(5);
+        if (address.match(candidate).captured() == candidate) {
+            sender = candidate;
+            auto *note = new QLabel("Проверьте «От кого». Адрес предложен по логину и имени почтового сервера.",&dialog);
+            note->setWordWrap(true);
+            form->addRow(note);
+        }
+    }
+    from->setText(sender);
+    form->addRow("От кого",from);
     auto *to = new QLineEdit(&dialog);
     auto *cc = new QLineEdit(&dialog);
     auto *subject = new QLineEdit(&dialog);
@@ -261,8 +280,8 @@ void Compose::open(QWidget *parent, const MailAccount &account, Mode mode, const
     to->setObjectName("outgoingTo");
     cc->setObjectName("outgoingCc");
     contacts.add(letter);
-    recipientPicker(to,cc,contacts,account.from);
-    recipientPicker(cc,to,contacts,account.from);
+    recipientPicker(to,cc,contacts,from);
+    recipientPicker(cc,to,contacts,from);
     form->addRow("Кому",to);
     form->addRow("Копия",cc);
     form->addRow("Тема",subject);
@@ -274,7 +293,7 @@ void Compose::open(QWidget *parent, const MailAccount &account, Mode mode, const
         if (mode == All) {
             QStringList copies;
             for (const auto &value : addresses(letter.to + ", " + letter.cc))
-                if (!targets.contains(value, Qt::CaseInsensitive) && account.from.compare(value, Qt::CaseInsensitive))
+                if (!targets.contains(value, Qt::CaseInsensitive) && sender.compare(value, Qt::CaseInsensitive))
                     copies << value;
             cc->setText(copies.join(", "));
         }
@@ -290,18 +309,34 @@ void Compose::open(QWidget *parent, const MailAccount &account, Mode mode, const
     hint->setTextFormat(Qt::PlainText);
     form->addRow(hint);
     auto *send = new QPushButton("Проверить и отправить…", &dialog);
+    send->setObjectName("reviewMail");
     form->addRow(send);
+    auto report = [&](const QString &error) {
+        hint->setText(error);
+        QMessageBox message(QMessageBox::Warning,"Отправка письма",{},QMessageBox::Ok,&dialog);
+        message.setTextFormat(Qt::PlainText);
+        message.setText(error);
+        message.exec();
+    };
     QObject::connect(send,&QPushButton::clicked,&dialog,[&] {
         OutgoingMail mail;
-        mail.from = account.from;
+        mail.from = from->text().trimmed();
         mail.to = to->text();
         mail.cc = cc->text();
         mail.subject = subject->text();
         mail.body = body->toPlainText();
         if (responding) mail.parentId = letter.messageId;
         auto error = mail.prepare();
-        if (!error.isEmpty()) { hint->setText(error); return; }
+        if (!error.isEmpty()) {
+            report(error);
+            if (mail.from.isEmpty() || mail.from.size()>254 || address.match(mail.from).captured()!=mail.from) {
+                from->setFocus();
+                from->selectAll();
+            }
+            return;
+        }
         QDialog confirm(&dialog);
+        confirm.setObjectName("mailConfirmation");
         confirm.setWindowTitle("Подтверждение отправки");
         confirm.resize(620,450);
         auto *layout = new QVBoxLayout(&confirm);
@@ -320,7 +355,7 @@ void Compose::open(QWidget *parent, const MailAccount &account, Mode mode, const
         if (confirm.exec()!=QDialog::Accepted) return;
         dialog.sending=true;
         send->setEnabled(false);
-        for (auto *edit : {to,cc,subject}) edit->setReadOnly(true);
+        for (auto *edit : {from,to,cc,subject}) edit->setReadOnly(true);
         body->setReadOnly(true);
         hint->setText("Отправка…");
         QFutureWatcher<QString> watcher;
@@ -334,8 +369,8 @@ void Compose::open(QWidget *parent, const MailAccount &account, Mode mode, const
             sent(mail.bytes);
             dialog.accept();
         } else {
-            hint->setText(error);
-            for (auto *edit : {to,cc,subject}) edit->setReadOnly(false);
+            report(error);
+            for (auto *edit : {from,to,cc,subject}) edit->setReadOnly(false);
             body->setReadOnly(false);
             send->setEnabled(true);
         }

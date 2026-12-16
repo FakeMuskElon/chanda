@@ -1768,6 +1768,52 @@ private slots:
         QVERIFY(clean);
     }
 
+    void mailForwardShortLogin() {
+        MailMessage letter;
+        letter.subject = "Проверка";
+        letter.sender = "Контакт <first.last@example.net>";
+        letter.body = "Пример";
+        bool warned = false, reviewed = false;
+        QTimer::singleShot(0,qApp,[&] {
+            auto *editor = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!editor) return;
+            auto *from = editor->findChild<QLineEdit*>("outgoingFrom");
+            auto *to = editor->findChild<QLineEdit*>("outgoingTo");
+            auto *review = editor->findChild<QPushButton*>("reviewMail");
+            if (!from || !to || !review || from->text()!="tester@example.org") {
+                editor->reject();
+                return;
+            }
+            to->setFocus();
+            to->insert("first.last");
+            auto *picker = to->findChild<QCompleter*>();
+            auto *popup = picker->popup();
+            popup->setCurrentIndex(picker->completionModel()->index(0,0));
+            QTest::keyClick(popup,Qt::Key_Return);
+            from->setText("tester");
+            QTimer::singleShot(0,editor,[&] {
+                auto *box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                warned = box && box->text().contains("От кого");
+                if (box) box->accept();
+            });
+            review->click();
+            from->setText("alias@example.org");
+            QTimer::singleShot(0,editor,[&] {
+                auto *confirm = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                if (!confirm) return;
+                auto *preview = confirm->findChild<QPlainTextEdit*>();
+                reviewed = preview && preview->toPlainText().contains("От: alias@example.org\nКому: first.last@example.net\n");
+                confirm->reject();
+            });
+            review->click();
+            editor->reject();
+        });
+        Compose::open(nullptr,{"mail.example.org","tester","","tester"},Compose::Forward,letter,"",
+                      [](const QByteArray&){QFAIL("unexpected send");});
+        QVERIFY(warned);
+        QVERIFY(reviewed);
+    }
+
     void mailContacts() {
         MailMessage source;
         source.sender = "\"Соколова, Анна\" <anna@example.org>";

@@ -496,7 +496,7 @@ void MailTab::account() {
     smtpPort->setRange(1,65535);
     smtpPort->setValue(prefs.value("mail/smtpPort",587).toInt());
     auto *from = new QLineEdit(prefs.value("mail/from").toString(),&dialog);
-    from->setPlaceholderText("Как логин");
+    from->setPlaceholderText("Полный адрес почты, если логин без @");
     auto *password = new QLineEdit(&dialog);
     password->setObjectName("imapPassword");
     password->setEchoMode(QLineEdit::Password);
@@ -827,9 +827,15 @@ void MailTab::compose(Compose::Mode mode,MailMessage letter,QString answer) {
     const auto target = credentialTarget;
     Compose::open(this,account,mode,letter,answer,[this,target](const QByteArray &data) {
         const auto sent = MailMessage::parse(data);
+        if (!sent.sender.isEmpty() && connected && credentialTarget == target)
+            accountData.from = sent.sender;
         contacts.remember(Compose::addresses(sent.to + ", " + sent.cc));
         QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++");
         prefs.setValue(target + "/recentRecipients", contacts.recent);
+        if (!sent.sender.isEmpty() && target == MailCredentials::target(
+                prefs.fileName(),prefs.value("mail/user").toString(),prefs.value("mail/host").toString(),
+                prefs.value("mail/port").toUInt(),prefs.value("mail/smtp").toString(),prefs.value("mail/smtpPort").toUInt()))
+            prefs.setValue("mail/from",sent.sender);
         notice->setText("Отправлено. Сохраняю копию…");
         folders->setEnabled(false);
         list->setEnabled(false);
