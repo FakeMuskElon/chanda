@@ -41,6 +41,8 @@ void ImapClient::close() {
     phase = Phase::Offline;
     timeout.stop();
     socket.abort();
+    tag.clear();
+    outgoing.clear();
     buffer.clear();
     login.clear();
     fetchLine.clear();
@@ -57,12 +59,44 @@ void ImapClient::fail(const QString &reason) {
     emit error(reason);
 }
 
-void ImapClient::refresh() {
+QString ImapClient::decodeFolder(const QByteArray &wire) {
+    QString result;
+    for (qsizetype i = 0; i < wire.size();) {
+        auto amp = wire.indexOf('&', i);
+        if (amp < 0) amp = wire.size();
+        result += QString::fromUtf8(wire.mid(i, amp - i));
+        if (amp == wire.size()) break;
+        auto end = wire.indexOf('-', amp);
+        if (end < 0) return QString::fromUtf8(wire);
+        if (end == amp + 1) result += '&';
+        else {
+            const auto raw = QByteArray::fromBase64(wire.mid(amp + 1, end - amp - 1).replace(',', '/'));
+            for (qsizetype n = 0; n + 1 < raw.size(); n += 2)
+                result += QChar(ushort((uchar(raw[n]) << 8) | uchar(raw[n+1])));
+        }
+        i = end + 1;
+    }
+    return result;
+}
+
+void ImapClient::appendSent(const QByteArray &folder, const QByteArray &mail) {
+    if (!ready() || folder.isEmpty() || mail.isEmpty()) {
+        emit copyFinished(false);
+        return;
+    }
+    outgoing = mail;
+    send(Phase::Append, "APPEND " + quote(QString::fromUtf8(folder)) + " (\\Seen) {" +
+                        QByteArray::number(mail.size()) + '}');
+}
+
+void ImapClient::refresh(const QByteArray &folder, int requestedLimit) {
     if (!ready())
         return;
+    if (!folder.isEmpty()) mailbox = folder;
+    limit = qBound(1, requestedLimit, 2000);
     count = 0;
     emit listing();
-    send(Phase::Examine, "EXAMINE INBOX");
+    send(Phase::Status, "STATUS INBOX (UIDNEXT UNSEEN)");
 }
 
 void ImapClient::fetch(quint32 uid) {
@@ -112,11 +146,12 @@ void ImapClient::line(const QByteArray &data) {
     if (!fetchLine.isEmpty()) {
         static const QRegularExpression uidPattern(R"(\bUID\s+(\d+)\b)", QRegularExpression::CaseInsensitiveOption);
         const auto uid = uidPattern.match(QString::fromLatin1(fetchLine + ' ' + data)).captured(1).toUInt();
+        const bool unread = !(fetchLine + data).toUpper().contains("\\SEEN");
         fetchLine.clear();
         if (!uid || !data.trimmed().endsWith(')'))
             return fail("Не удалось разобрать письмо IMAP.");
         if (phase == Phase::Headers)
-            emit header(uid, literal);
+            emit header(uid, literal, unread);
         else if (phase == Phase::Message && uid == requested) {
             requested = 0;
             emit message(uid, literal);
@@ -132,6 +167,28 @@ void ImapClient::line(const QByteArray &data) {
             return fail("Сервер не подтвердил готовность IMAP.");
         send(Phase::Login, login);
         login.clear();
+        return;
+    }
+    if (phase == Phase::Folders && upper.startsWith("* LIST ")) {
+        static const QRegularExpression pattern(R"rx(^\* LIST \(([^)]*)\) (?:"(.)"|NIL) (.+)$)rx",
+                                                QRegularExpression::CaseInsensitiveOption);
+        auto m = pattern.match(QString::fromUtf8(data));
+        if (m.hasMatch()) {
+            auto wire = m.captured(3).toUtf8();
+            if (wire.startsWith('"') && wire.endsWith('"'))
+                wire = wire.mid(1, wire.size()-2).replace("\\\"", "\"").replace("\\\\", "\\");
+            if (!wire.contains('\r') && !wire.contains('\n') && !wire.contains('\0'))
+                emit folderFound(wire, m.captured(2), m.captured(1).toUpper().toLatin1());
+        }
+    }
+    if (phase == Phase::Status && upper.startsWith("* STATUS ")) {
+        const auto text = QString::fromLatin1(upper);
+        emit inboxStatus(QRegularExpression("UIDNEXT (\\d+)").match(text).captured(1).toUInt(),
+                         QRegularExpression("UNSEEN (\\d+)").match(text).captured(1).toInt());
+    }
+    if (phase == Phase::Append && data.startsWith('+') && !outgoing.isEmpty()) {
+        socket.write(outgoing + "\r\n");
+        outgoing.clear();
         return;
     }
     if (phase == Phase::Examine && upper.startsWith("* ") && upper.endsWith(" EXISTS"))
@@ -152,17 +209,30 @@ void ImapClient::line(const QByteArray &data) {
     }
     if (tag.isEmpty() || !data.startsWith(tag + ' '))
         return;
-    if (upper.split(' ').value(1) != "OK")
+    if (phase == Phase::Append) {
+        timeout.stop();
+        tag.clear();
+        outgoing.clear();
+        phase = Phase::Ready;
+        emit copyFinished(upper.split(' ').value(1) == "OK");
+        return;
+    }
+    if (phase != Phase::Status && upper.split(' ').value(1) != "OK")
         return fail(phase == Phase::Login ? "Не удалось войти. Проверьте логин, пароль и разрешение на вход по IMAP."
                                          : "Сервер отклонил запрос IMAP.");
     timeout.stop();
     tag.clear();
     if (phase == Phase::Login) {
+        send(Phase::Folders, "LIST \"\" \"*\"");
+    } else if (phase == Phase::Status) {
+        send(Phase::Examine, "EXAMINE " + quote(QString::fromUtf8(mailbox)));
+    } else if (phase == Phase::Folders) {
+        mailbox = "INBOX";
         phase = Phase::Ready;
         refresh();
     } else if (phase == Phase::Examine && count > 0) {
-        const auto range = QByteArray::number(count > 50 ? count - 49 : 1) + ':' + QByteArray::number(count);
-        send(Phase::Headers, "FETCH " + range + " (UID BODY.PEEK[HEADER.FIELDS (FROM DATE SUBJECT)])");
+        const auto range = QByteArray::number(count > quint32(limit) ? count - limit + 1 : 1) + ':' + QByteArray::number(count);
+        send(Phase::Headers, "FETCH " + range + " (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM DATE SUBJECT TO CC REPLY-TO MESSAGE-ID)])");
     } else if (phase == Phase::Message && requested) {
         fail("Письмо недоступно. Переподключитесь к ящику.");
     } else {

@@ -57,6 +57,7 @@ signals:
     void linkRequested(const QUrl &url, bool reveal);
     void openConversation(const QString &folder, const QString &thread);
     void conversationRenamed(const QString &id, const QString &name);
+    void emailAnswer(const QString &body);
     void threadIdentified();
     void respondingChanged(bool active);
     void promptEdited();

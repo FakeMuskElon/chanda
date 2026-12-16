@@ -1676,6 +1676,63 @@ private slots:
         QVERIFY(!client.ready());
     }
 
+    void mailOutgoing() {
+        QCOMPARE(ImapClient::decodeFolder("INBOX/&BB8EQAQ4BDIENQRC-"),"INBOX/Привет");
+        const auto source=MailMessage::parse("Subject: Re: Fwd: Meeting\nFrom: Mark <mark@example.org>\n"
+            "To: team@example.org\nReply-To: reply@example.org\nMessage-ID: <test@example.org>\n\noriginal");
+        QCOMPARE(source.topic(),"meeting");
+        QCOMPARE(Compose::addresses("\"someone@example.org\" <real@example.org>, other@example.org"),
+                 QStringList({"real@example.org","other@example.org"}));
+        OutgoingMail out;
+        out.from="me@example.org";
+        out.to="one@example.org; two@example.org";
+        out.cc="one@example.org, other@example.org";
+        out.subject="Встреча в пятницу";
+        out.body="Готовый ответ.";
+        out.parentId=source.messageId;
+        QCOMPARE(out.prepare(),QString());
+        QCOMPARE(out.recipients.size(),3);
+        QVERIFY(out.bytes.contains("In-Reply-To: <test@example.org>"));
+        QCOMPARE(MailMessage::parse(out.bytes).body,out.body);
+        QCOMPARE(MailMessage::parse(out.bytes).subject,out.subject);
+        out.subject="Bad\r\nBcc: other@example.org";
+        QVERIFY(!out.prepare().isEmpty());
+        QVERIFY(out.bytes.isEmpty());
+        bool clean=false;
+        QTimer::singleShot(0,qApp,[&] {
+            auto *d=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!d) return;
+            clean=d->findChild<QPlainTextEdit*>("outgoingBody")->toPlainText()=="Готовый ответ." &&
+                  d->findChild<QLineEdit*>("outgoingTo")->text()=="reply@example.org";
+            d->reject();
+        });
+        Compose::open(nullptr,{},Compose::Reply,source,"Готовый ответ.",[](const QByteArray&){QFAIL("unexpected send");});
+        QVERIFY(clean);
+    }
+
+    void mailThreads() {
+        QTemporaryDir tmp;
+        MailTab mail(nullptr);
+        auto *order=mail.findChild<QComboBox*>("mailOrder");
+        auto *list=mail.findChild<QListWidget*>("mailList");
+        for (int i=0;i<3;++i) {
+            auto file=tmp.filePath(QString::number(i)+".eml");
+            QVERIFY(put(file,QByteArray("Subject: ")+(i ? "Re: " : "")+"Topic\nFrom: "+
+                             (i==1 ? "b" : "a")+"@example.org\n\nbody "+QByteArray::number(i)));
+            QVERIFY(mail.importFile(file));
+        }
+        QCOMPARE(list->count(),3);
+        order->setCurrentIndex(3);
+        QCOMPARE(list->count(),1);
+        list->setCurrentRow(0);
+        auto *members=mail.findChild<QComboBox*>("mailMembers");
+        QCOMPARE(members->count(),3);
+        members->setCurrentIndex(1);
+        QCOMPARE(mail.findChild<QPlainTextEdit*>("mailPreview")->toPlainText(),"body 1");
+        order->setCurrentIndex(4);
+        QCOMPARE(list->count(),2);
+    }
+
     void mailLoginForm() {
         MailTab mail(nullptr);
         auto *connectButton = mail.findChild<QPushButton *>("mailConnect");
@@ -1753,6 +1810,15 @@ private slots:
             QVERIFY(chat && chat->isMailTask());
             QCOMPARE(chat->state()["pendingTextSource"].toObject()["text"].toString(), "Private letter " + local.path());
             submitSource(chat, capture);
+            disconnect(chat,&Codex::emailAnswer,&window,nullptr);
+            QSignalSpy answers(chat,&Codex::emailAnswer);
+            auto *log=chat->findChild<QTextBrowser *>("codexTranscript");
+            auto *mailAction=chat->findChild<QToolButton *>("emailSelection");
+            QVERIFY(log && mailAction);
+            log->setTextCursor(log->document()->find("связи"));
+            mailAction->click();
+            QCOMPARE(answers.size(),1);
+            QCOMPARE(answers.first().first().toString(),"связи");
             const auto sent = QJsonDocument::fromJson(get(capture)).object();
             QVERIFY(sent["rules"].toBool());
             QVERIFY(sent["input"].toArray().first().toObject()["text"].toString().contains("Private letter"));
@@ -1771,7 +1837,8 @@ private slots:
             window.findChild<QToolButton *>("quickMail")->click();
             auto *mail = window.findChild<MailTab *>();
             QVERIFY(mail);
-            mail->findChild<QComboBox *>("mailSection")->setCurrentIndex(2);
+            auto *folders = mail->findChild<QTreeWidget *>("mailFolders");
+            folders->setCurrentItem(folders->topLevelItem(2));
             auto *list = mail->findChild<QListWidget *>("mailList");
             for (int i = 0; i < list->count(); ++i)
                 if (QDir(list->item(i)->data(Qt::UserRole + 1).toString()) == dir)

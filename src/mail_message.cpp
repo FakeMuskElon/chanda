@@ -160,18 +160,32 @@ MailMessage MailMessage::parse(const QByteArray &raw) {
     const auto fields = headers(data);
     int parts = 100;
     return {headerText(fields.value("subject")), headerText(fields.value("from")),
-            headerText(fields.value("date")), extract(data, 0, parts).text};
+            headerText(fields.value("date")), extract(data, 0, parts).text,
+            headerText(fields.value("to")), headerText(fields.value("cc")),
+            headerText(fields.value("reply-to")), headerText(fields.value("message-id"))};
 }
 
 QJsonObject MailMessage::json() const {
-    return {{"subject", subject}, {"sender", sender}, {"date", date}, {"body", body}};
+    return {{"subject", subject}, {"sender", sender}, {"date", date}, {"body", body}, {"to", to}, {"cc", cc},
+            {"replyTo", replyTo}, {"messageId", messageId}};
 }
 
 MailMessage MailMessage::fromJson(const QJsonObject &obj) {
-    return {obj["subject"].toString(), obj["sender"].toString(), obj["date"].toString(), obj["body"].toString()};
+    return {obj["subject"].toString(), obj["sender"].toString(), obj["date"].toString(), obj["body"].toString(),
+            obj["to"].toString(), obj["cc"].toString(), obj["replyTo"].toString(), obj["messageId"].toString()};
+}
+
+QString MailMessage::topic() const {
+    static const QRegularExpression prefix(R"(^(?:(?:re|fw|fwd|ответ|пересылка)(?:\[\d+\])?\s*:\s*)+)",
+                                           QRegularExpression::CaseInsensitiveOption);
+    return subject.simplified().remove(prefix).toCaseFolded();
 }
 
 QString MailMessage::id() const {
-    return QString::fromLatin1(QCryptographicHash::hash(QJsonDocument(json()).toJson(QJsonDocument::Compact),
+    // Preserve the key of tasks created before recipient headers were stored.
+    auto data = json();
+    for (const auto key : {"to", "cc", "replyTo", "messageId"})
+        data.remove(key);
+    return QString::fromLatin1(QCryptographicHash::hash(QJsonDocument(data).toJson(QJsonDocument::Compact),
                                                       QCryptographicHash::Sha256).toHex());
 }

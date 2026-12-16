@@ -2,6 +2,9 @@
 
 #include "mail_message.hpp"
 #include <QWidget>
+#include "mail_compose.hpp"
+class QTreeWidget;
+class QTreeWidgetItem;
 
 class ImapClient;
 class QComboBox;
@@ -16,26 +19,46 @@ class MailTab final : public QWidget {
     Q_OBJECT
 public:
     explicit MailTab(QWidget *parent);
+    void answerTask(const MailMessage &letter, const QString &answer);
     bool importFile(const QString &path);
 
 signals:
+    void newMail();
     void taskRequested(const MailMessage &letter, const QString &prompt);
 
 protected:
     void showEvent(QShowEvent *event) override;
 
 private:
+    void compose(Compose::Mode mode, MailMessage letter, QString answer = {});
     void account();
+    void changeFolder();
+    void resetFolders();
+    void addFolder(const QByteArray &wire, const QString &separator, const QByteArray &flags);
+    void showMember();
+    QTreeWidget *folders;
+    QTreeWidgetItem *inboxItem;
+    QComboBox *order, *members;
+    QPushButton *more;
+    QList<QPushButton *> responseButtons;
+    MailAccount accountData;
+    QByteArray mailbox = "INBOX", sentFolder;
+    quint32 nextUid = 0, selectedUid = 0;
+    int limit = 100;
+    bool composing = false;
+    QList<QPair<quint32, MailMessage>> pending;
+    std::function<void()> pendingCompose;
     void reload();
     void select();
     void display(const MailMessage &letter);
+    MailMessage taskLetter() const;
     void updateActions();
     void addRow(const MailMessage &letter, quint32 uid = 0);
     void filter();
     void loadTasks();
 
     ImapClient *imap;
-    QComboBox *section;
+    int section = 0;
     QListWidget *list;
     QLineEdit *search;
     QPlainTextEdit *preview;

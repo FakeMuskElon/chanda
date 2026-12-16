@@ -3,7 +3,19 @@
 #include "imap_client.hpp"
 #include "mail_task.hpp"
 
+#include <QApplication>
 #include <QComboBox>
+#include <QTreeWidget>
+#include <QTimer>
+#include <QCheckBox>
+#include <QMessageBox>
+#include <QSignalBlocker>
+#include <QDateTime>
+#include <QGridLayout>
+#include <QStyledItemDelegate>
+#include <QPainter>
+#include <QTextDocument>
+#include <algorithm>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFileDialog>
@@ -22,6 +34,51 @@
 
 namespace {
 enum Section { Inbox, Files, Tasks };
+enum MailRole { DateRole = Qt::UserRole + 4, UnreadRole, CountRole };
+
+class MailCard final : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+    QSize sizeHint(const QStyleOptionViewItem &opt, const QModelIndex &) const override {
+        return {120, opt.fontMetrics.height() * 2 + 26};
+    }
+    void paint(QPainter *p, const QStyleOptionViewItem &opt, const QModelIndex &index) const override {
+        p->save();
+        const auto rect=opt.rect.adjusted(0,1,0,-1);
+        const auto selected=opt.state.testFlag(QStyle::State_Selected);
+        const bool unread=index.data(UnreadRole).toBool();
+        const auto palette=opt.palette;
+        const QColor ink=selected ? palette.highlightedText().color() : palette.text().color();
+        p->setPen(Qt::NoPen);
+        p->setBrush(selected ? palette.highlight() : palette.base());
+        p->drawRoundedRect(rect,5,5);
+        if (unread) {
+            p->setBrush(QColor("#42b883"));
+            p->drawEllipse(QPoint(rect.left()+8,rect.top()+17),3,3);
+        }
+        const int half=rect.height()/2;
+        QRect line=rect.adjusted(16,3,-8,-half);
+        auto date=index.data(DateRole).toString();
+        auto count=index.data(CountRole).toInt();
+        if (count>1) date=QString("×%1   ").arg(count)+date;
+        p->setPen(ink);
+        p->setFont(opt.font);
+        p->drawText(line,Qt::AlignVCenter|Qt::AlignRight,date);
+        const auto text=index.data().toString();
+        auto sender=text.section('\n',1).section('<',0,0).trimmed();
+        if (sender.isEmpty()) sender=text.section('\n',1);
+        auto font=opt.font;
+        font.setBold(unread);
+        p->setFont(font);
+        auto width=line.width()-opt.fontMetrics.horizontalAdvance(date)-8;
+        p->drawText(line,Qt::AlignVCenter,p->fontMetrics().elidedText(sender,Qt::ElideRight,qMax(0,width)));
+        p->setFont(opt.font);
+        p->setOpacity(0.82);
+        line.translate(0,half-4);
+        p->drawText(line,Qt::AlignVCenter,opt.fontMetrics.elidedText(text.section('\n',0,0),Qt::ElideRight,line.width()));
+        p->restore();
+    }
+};
 
 QLabel *label(QWidget *parent) {
     auto *result = new QLabel(parent);
@@ -44,9 +101,21 @@ MailTab::MailTab(QWidget *parent) : QWidget(parent), imap(new ImapClient(this)) 
     connectButton->setObjectName("mailConnect");
     refresh = new QPushButton("Обновить", this);
     auto *load = new QPushButton("Открыть .eml…", this);
+    auto *write = new QPushButton("Написать",this);
+    toolbar->addWidget(write);
+    connect(write,&QPushButton::clicked,this,[this]{ compose(Compose::New,{}); });
     toolbar->addWidget(connectButton);
     toolbar->addWidget(refresh);
     toolbar->addWidget(load);
+    auto *automatic = new QCheckBox("Каждую минуту",this);
+    automatic->setChecked(true);
+    toolbar->addWidget(automatic);
+    auto *timer = new QTimer(this);
+    connect(timer,&QTimer::timeout,this,[this,automatic] {
+        if (automatic->isChecked() && imap->ready() && !composing)
+            imap->refresh(mailbox,limit);
+    });
+    timer->start(60000);
     toolbar->addStretch();
     layout->addLayout(toolbar);
     notice = label(this);
@@ -54,13 +123,23 @@ MailTab::MailTab(QWidget *parent) : QWidget(parent), imap(new ImapClient(this)) 
     layout->addWidget(notice);
 
     auto *split = new QSplitter(this);
+    folders = new QTreeWidget(split);
+    folders->setObjectName("mailFolders");
+    folders->setHeaderHidden(true);
+    folders->setStyleSheet("QTreeView::item { min-height: 28px; }");
+    folders->setIndentation(13);
+    folders->setMinimumWidth(110);
+    folders->setTextElideMode(Qt::ElideRight);
+    resetFolders();
+    connect(folders,&QTreeWidget::currentItemChanged,this,&MailTab::changeFolder);
     auto *left = new QWidget(split);
     auto *side = new QVBoxLayout(left);
     side->setContentsMargins(0, 0, 4, 0);
-    section = new QComboBox(left);
-    section->setObjectName("mailSection");
-    section->addItems({"Входящие", "Файлы .eml", "Задачи Codex"});
-    side->addWidget(section);
+    order = new QComboBox(left);
+    order->setObjectName("mailOrder");
+    order->addItems({"Сначала новые","Сначала старые","По отправителю","Цепочки по теме","Отправитель + тема"});
+    side->addWidget(order);
+    connect(order,&QComboBox::currentIndexChanged,this,&MailTab::reload);
     search = new QLineEdit(left);
     search->setPlaceholderText("Тема или отправитель");
     search->setClearButtonEnabled(true);
@@ -70,11 +149,33 @@ MailTab::MailTab(QWidget *parent) : QWidget(parent), imap(new ImapClient(this)) 
     list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     list->setTextElideMode(Qt::ElideRight);
     list->setSpacing(2);
+    list->setItemDelegate(new MailCard(list));
     side->addWidget(list, 1);
+    more = new QPushButton("Показать ещё 100",left);
+    more->hide();
+    side->addWidget(more);
+    connect(more,&QPushButton::clicked,this,[this] {
+        if (imap->ready()) imap->refresh(mailbox,limit+=100);
+    });
 
     auto *right = new QWidget(split);
     auto *reader = new QVBoxLayout(right);
     reader->setContentsMargins(6, 0, 0, 0);
+    auto *commands = new QHBoxLayout;
+    for (auto mode : {Compose::Reply, Compose::All, Compose::Forward}) {
+        auto *button = new QPushButton(mode == Compose::Reply ? "Ответить" :
+            mode == Compose::All ? "Ответить всем" : "Переслать",right);
+        commands->addWidget(button);
+        responseButtons << button;
+        connect(button,&QPushButton::clicked,this,[this,mode]{ compose(mode,current); });
+    }
+    reader->addLayout(commands);
+    members = new QComboBox(right);
+    members->setObjectName("mailMembers");
+    members->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    members->hide();
+    reader->addWidget(members);
+    connect(members,&QComboBox::currentIndexChanged,this,&MailTab::showMember);
     title = label(right);
     auto font = title->font();
     font.setBold(true);
@@ -87,7 +188,7 @@ MailTab::MailTab(QWidget *parent) : QWidget(parent), imap(new ImapClient(this)) 
     preview->setReadOnly(true);
     preview->setPlaceholderText("Выберите письмо или задачу слева");
     reader->addWidget(preview, 1);
-    auto *actions = new QHBoxLayout;
+    auto *actions = new QGridLayout;
     summary = new QPushButton("Выжимка", right);
     reply = new QPushButton("Черновик ответа", right);
     task = new QPushButton("Создать задачу", right);
@@ -96,25 +197,32 @@ MailTab::MailTab(QWidget *parent) : QWidget(parent), imap(new ImapClient(this)) 
     reply->setObjectName("mailReply");
     task->setObjectName("mailTask");
     recap->setObjectName("mailRecap");
-    for (auto *button : {summary, reply, task, recap})
-        actions->addWidget(button);
-    actions->addStretch();
+    actions->addWidget(summary,0,0);
+    actions->addWidget(reply,0,1);
+    actions->addWidget(task,1,0);
+    actions->addWidget(recap,1,1);
     reader->addLayout(actions);
     privacy = label(right);
     reader->addWidget(privacy);
-    split->setSizes({270, 640});
+    split->setSizes({180, 290, 480});
     split->setChildrenCollapsible(false);
     layout->addWidget(split, 1);
 
     connect(connectButton, &QPushButton::clicked, this, [this] {
         if (connected) {
             imap->close();
+            pendingCompose = {};
+            accountData = {};
+            resetFolders();
+            list->setEnabled(true);
+            order->setEnabled(true);
+            members->setEnabled(true);
             listing = false;
             inbox.clear();
             connected = false;
             connectButton->setText("Подключить ящик…");
             notice->setText("Ящик отключён.");
-            if (section->currentIndex() == Inbox)
+            if (section == Inbox)
                 reload();
         } else {
             account();
@@ -126,66 +234,95 @@ MailTab::MailTab(QWidget *parent) : QWidget(parent), imap(new ImapClient(this)) 
             importFile(path);
     });
     connect(refresh, &QPushButton::clicked, this, [this] {
-        if (section->currentIndex() != Inbox)
+        if (section != Inbox)
             reload();
         else if (imap->ready())
-            imap->refresh();
+            imap->refresh(mailbox,limit);
         else if (!connected)
             account();
     });
-    connect(section, &QComboBox::currentIndexChanged, this, &MailTab::reload);
     connect(search, &QLineEdit::textChanged, this, &MailTab::filter);
     connect(list, &QListWidget::currentRowChanged, this, &MailTab::select);
     connect(imap, &ImapClient::error, this, [this](const QString &message) {
         listing = false;
         connected = false;
+        pendingCompose = {};
+        accountData = {};
+        folders->setEnabled(true);
+        members->setEnabled(true);
+        order->setEnabled(true);
         inbox.clear();
-        if (section->currentIndex() == Inbox)
+        if (section == Inbox)
             reload();
         connectButton->setText("Подключить ящик…");
         list->setEnabled(true);
         notice->setText(message);
     });
-    connect(imap, &ImapClient::listing, this, [this] {
-        listing = true;
-        inbox.clear();
-        if (section->currentIndex() == Inbox)
-            reload();
-        notice->setText("Загружаю заголовки последних 50 писем…");
+    connect(imap,&ImapClient::folderFound,this,&MailTab::addFolder);
+    connect(imap,&ImapClient::inboxStatus,this,[this](quint32 next,int unread) {
+        inboxItem->setText(0,QString("Входящие  %1").arg(unread));
+        if (nextUid && next > nextUid) {
+            QApplication::alert(window());
+            emit newMail();
+        }
+        nextUid = next;
     });
-    connect(imap, &ImapClient::header, this, [this](quint32 uid, const QByteArray &raw) {
-        inbox.prepend({uid, MailMessage::parse(raw)});
-    });
-    connect(imap, &ImapClient::message, this, [this](quint32 uid, const QByteArray &raw) {
-        if (section->currentIndex() == Inbox && list->currentItem() &&
-            list->currentItem()->data(Qt::UserRole).toUInt() == uid)
-            display(MailMessage::parse(raw));
-    });
-    connect(imap, &ImapClient::finished, this, [this] {
-        const bool inboxOpen = section->currentIndex() == Inbox;
-        if (listing && inboxOpen)
-            reload();
-        listing = false;
+    connect(imap,&ImapClient::copyFinished,this,[this](bool ok) {
+        folders->setEnabled(true);
         list->setEnabled(true);
-        if (inboxOpen)
-            notice->setText(QString("Входящие · %1 писем. Только чтение, без отметки о прочтении.").arg(inbox.size()));
+        if (pendingCompose) QTimer::singleShot(0,this,std::exchange(pendingCompose,{}));
+        notice->setText(ok ? "Отправлено. Копия сохранена в отправленных." :
+                             "Отправлено. Не удалось сохранить копию на сервере.");
+    });
+    connect(imap,&ImapClient::listing,this,[this] {
+        listing = true;
+        pending.clear();
+        folders->setEnabled(false);
+        order->setEnabled(false);
+        members->setEnabled(false);
+        if (section==Inbox) list->setEnabled(false);
+    });
+    connect(imap,&ImapClient::header,this,[this](quint32 uid,const QByteArray &raw,bool unread) {
+        auto letter = MailMessage::parse(raw);
+        letter.unread = unread;
+        pending.prepend({uid,letter});
+    });
+    connect(imap,&ImapClient::message,this,[this](quint32 uid,const QByteArray &raw) {
+        if (section==Inbox && selectedUid==uid) {
+            display(MailMessage::parse(raw));
+            notice->setText("Письмо открыто без изменения статуса прочтения.");
+        }
+    });
+    connect(imap,&ImapClient::finished,this,[this] {
+        folders->setEnabled(true);
+        list->setEnabled(true);
+        members->setEnabled(true);
+        order->setEnabled(true);
+        if (!listing && pendingCompose) QTimer::singleShot(0,this,std::exchange(pendingCompose,{}));
+        if (listing) {
+            listing = false;
+            inbox = std::move(pending);
+            if (pendingCompose)
+                QTimer::singleShot(0,this,std::exchange(pendingCompose,{}));
+            if (section==Inbox) reload();
+        }
     });
 
     connect(summary, &QPushButton::clicked, this, [this] {
-        emit taskRequested(current, "Дай краткую выжимку письма. Выдели просьбы, сроки, ответственных и вопросы, "
+        emit taskRequested(taskLetter(), "Дай краткую выжимку письма. Выдели просьбы, сроки, ответственных и вопросы, "
                                     "которые нужно уточнить. Не придумывай недостающие данные.");
     });
     connect(reply, &QPushButton::clicked, this, [this] {
-        emit taskRequested(current, "Подготовь вежливый черновик ответа на языке письма. Учти решения из этого чата. "
-                                    "Не обещай неподтверждённое. Отдельно укажи, что уточнить. Ничего не отправляй.");
+        emit taskRequested(taskLetter(), "Подготовь вежливый черновик ответа на языке письма. Учти решения из этого чата. "
+                                    "Не обещай неподтверждённое. Верни только готовый текст письма без пояснений и переписки. Ничего не отправляй.");
     });
     connect(task, &QPushButton::clicked, this, [this] {
-        emit taskRequested(current, MailTask::folder(current).exists("chat.json") ? QString() :
+        emit taskRequested(taskLetter(), MailTask::folder(taskLetter()).exists("chat.json") ? QString() :
             QString("Сформулируй задачу по письму, ожидаемый результат и план действий. "
                     "Сначала уточни со мной спорные моменты. Пока ничего не выполняй."));
     });
     connect(recap, &QPushButton::clicked, this, [this] {
-        emit taskRequested(current, "Напомни, что мы уже сделали по этому письму. Раздели принятые решения, "
+        emit taskRequested(taskLetter(), "Напомни, что мы уже сделали по этому письму. Раздели принятые решения, "
                                     "выполненные действия, открытые вопросы и следующий шаг. Опирайся на историю задачи.");
     });
     display({});
@@ -206,6 +343,13 @@ void MailTab::account() {
     auto *login = new QLineEdit(prefs.value("mail/user").toString(), &dialog);
     login->setObjectName("imapLogin");
     login->setPlaceholderText("user@example.com");
+    auto *smtp = new QLineEdit(prefs.value("mail/smtp").toString(), &dialog);
+    smtp->setPlaceholderText("Как сервер IMAP");
+    auto *smtpPort = new QSpinBox(&dialog);
+    smtpPort->setRange(1,65535);
+    smtpPort->setValue(prefs.value("mail/smtpPort",587).toInt());
+    auto *from = new QLineEdit(prefs.value("mail/from").toString(),&dialog);
+    from->setPlaceholderText("Как логин");
     auto *password = new QLineEdit(&dialog);
     password->setObjectName("imapPassword");
     password->setEchoMode(QLineEdit::Password);
@@ -213,9 +357,12 @@ void MailTab::account() {
     form->addRow("Порт", port);
     form->addRow("Логин или почта", login);
     form->addRow("Пароль", password);
+    form->addRow("Сервер SMTP",smtp);
+    form->addRow("465 TLS / 587 STARTTLS",smtpPort);
+    form->addRow("Отправитель",from);
     auto *hint = label(&dialog);
     hint->setText("Для Kerio Connect укажите полный адрес почты и пароль приложения или разрешённый "
-                  "для IMAP пароль ящика. Чанда сохранит только сервер, порт и логин.");
+                  "для IMAP пароль ящика. SMTP использует тот же логин и пароль. Проверьте оба сервера. Пароль хранится в памяти до отключения.");
     form->addRow(hint);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     form->addRow(buttons);
@@ -232,18 +379,27 @@ void MailTab::account() {
         (login->text().isEmpty() ? login : password)->setFocus();
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    dialog.resize(480, 310);
+    dialog.resize(490, 430);
     if (dialog.exec() != QDialog::Accepted)
         return;
+    prefs.setValue("mail/smtp",smtp->text().trimmed());
+    prefs.setValue("mail/smtpPort",smtpPort->value());
+    prefs.setValue("mail/from",from->text().trimmed());
+    accountData = {smtp->text().trimmed().isEmpty() ? host->text().trimmed() : smtp->text().trimmed(),
+                   login->text().trimmed(),password->text(),
+                   from->text().trimmed().isEmpty() ? login->text().trimmed() : from->text().trimmed(),
+                   quint16(smtpPort->value())};
+    resetFolders();
     prefs.setValue("mail/host", host->text().trimmed());
     prefs.setValue("mail/port", port->value());
     prefs.setValue("mail/user", login->text().trimmed());
     inbox.clear();
-    section->setCurrentIndex(Inbox);
+    section = Inbox;
     reload();
     notice->setText("Подключаюсь к серверу…");
     connected = true;
     connectButton->setText("Отключить");
+    folders->setEnabled(false);
     imap->open(host->text().trimmed(), port->value(), login->text().trimmed(), password->text());
 }
 
@@ -259,10 +415,19 @@ bool MailTab::importFile(const QString &path) {
         return false;
     }
     files.prepend(letter);
-    section->setCurrentIndex(Files);
+    folders->setCurrentItem(folders->topLevelItem(1));
+    section = Files;
     search->clear();
     reload();
-    list->setCurrentRow(0);
+    for (int row = 0; row < list->count(); ++row) {
+        const auto ids = list->item(row)->data(Qt::UserRole+2).toList();
+        const auto index = ids.indexOf(0);
+        if (index >= 0) {
+            list->setCurrentRow(row);
+            members->setCurrentIndex(index);
+            break;
+        }
+    }
     notice->setText("Открыто локальное письмо. Вложения не загружаются.");
     return true;
 }
@@ -274,7 +439,10 @@ void MailTab::showEvent(QShowEvent *event) {
 
 void MailTab::addRow(const MailMessage &letter, quint32 uid) {
     auto *row = new QListWidgetItem(subject(letter) + '\n' + letter.sender, list);
-    row->setToolTip(letter.date);
+    row->setToolTip(Qt::convertFromPlainText(letter.sender + "\n" + subject(letter) + "\n" + letter.date));
+    auto date=QDateTime::fromString(letter.date,Qt::RFC2822Date).toLocalTime();
+    row->setData(DateRole,date.toString(date.date()==QDate::currentDate() ? "hh:mm" : "dd.MM.yy"));
+    row->setData(UnreadRole,letter.unread);
     row->setData(Qt::UserRole, uid);
 }
 
@@ -291,63 +459,225 @@ void MailTab::loadTasks() {
                     .arg(list->count()).arg(QDir::toNativeSeparators(root.path())));
 }
 
-void MailTab::reload() {
-    list->clear();
-    list->setEnabled(true);
-    display({});
-    if (section->currentIndex() == Tasks)
-        loadTasks();
-    else if (section->currentIndex() == Files) {
-        for (const auto &letter : std::as_const(files))
-            addRow(letter);
-        notice->setText("Письма с компьютера доступны до закрытия вкладки. Задачи сохраняются отдельно.");
-    } else {
-        for (const auto &record : std::as_const(inbox))
-            addRow(record.second, record.first);
-        notice->setText(imap->ready() ? "Выберите письмо." : "Подключите ящик IMAP.");
+void MailTab::resetFolders() {
+    QSignalBlocker block(folders);
+    folders->clear();
+    folders->setEnabled(true);
+    mailbox = "INBOX";
+    nextUid = selectedUid = 0;
+    limit = 100;
+    sentFolder.clear();
+    inboxItem = new QTreeWidgetItem(folders,{"Входящие"});
+    inboxItem->setData(0,Qt::UserRole,mailbox);
+    new QTreeWidgetItem(folders,{"Файлы .eml"});
+    new QTreeWidgetItem(folders,{"Задачи Codex"});
+    folders->setCurrentItem(inboxItem);
+}
+
+void MailTab::addFolder(const QByteArray &wire, const QString &separator, const QByteArray &flags) {
+    if (wire.isEmpty()) return;
+    auto parts = separator.isEmpty() ? QStringList{ImapClient::decodeFolder(wire)} :
+                                       ImapClient::decodeFolder(wire).split(separator,Qt::SkipEmptyParts);
+    auto *parent = folders->invisibleRootItem();
+    static const QHash<QString,QString> names{{"inbox","Входящие"},{"sent","Отправленные"},
+        {"sent items","Отправленные"},{"drafts","Черновики"},{"trash","Корзина"},{"deleted items","Корзина"},
+        {"junk","Спам"},{"junk e-mail","Спам"},{"spam","Спам"},{"outbox","Исходящие"},{"archive","Архив"}};
+    for (auto part : parts) {
+        QTreeWidgetItem *item = nullptr;
+        if (parent == folders->invisibleRootItem() && part.toUpper()=="INBOX") item = inboxItem;
+        for (int i=0; !item && i<parent->childCount(); ++i)
+            if (parent->child(i)->data(0,Qt::UserRole+1).toString()==part) item=parent->child(i);
+        if (!item) {
+            item = new QTreeWidgetItem(parent,{names.value(part.toLower(),part)});
+            item->setData(0,Qt::UserRole+1,part);
+            item->setToolTip(0,part);
+            item->setFlags(item->flags() & ~Qt::ItemIsSelectable);
+        }
+        parent=item;
     }
+    if (parts.isEmpty() || flags.contains("\\NOSELECT")) return;
+    parent->setFlags(parent->flags() | Qt::ItemIsSelectable);
+    parent->setData(0,Qt::UserRole,wire);
+    if (flags.contains("\\SENT") || (sentFolder.isEmpty() && parent->text(0)=="Отправленные"))
+        sentFolder=wire;
+    inboxItem->setExpanded(true);
+}
+
+void MailTab::changeFolder() {
+    auto *item=folders->currentItem();
+    if (!item) return;
+    const auto index=folders->indexOfTopLevelItem(item);
+    const auto wire=item->data(0,Qt::UserRole).toByteArray();
+    search->clear();
+    selectedUid=0;
+    if (index==Files || index==Tasks) {
+        section = index;
+        reload();
+        return;
+    }
+    if (wire.isEmpty()) return;
+    mailbox=wire;
+    limit=100;
+    inbox.clear();
+    section = Inbox;
+    reload();
+    if (imap->ready()) imap->refresh(mailbox,limit);
+}
+
+void MailTab::reload() {
+    const QSignalBlocker guard(list);
+    list->clear();
+    members->hide();
+    more->hide();
+    const auto mode=section;
+    if (mode!=Inbox) selectedUid=0;
+    list->setEnabled(mode!=Inbox || !listing);
+    if (!selectedUid) display({});
+    order->setVisible(mode!=Tasks);
+    if (mode==Tasks) {
+        loadTasks();
+        filter();
+        return;
+    }
+    QList<int> indices;
+    for (int i=0; i<(mode==Files ? files.size() : inbox.size()); ++i) indices.append(i);
+    const auto letterAt=[&](int i) -> const MailMessage & {
+        return mode==Files ? files.at(i) : inbox.at(i).second;
+    };
+    const int sort=order->currentIndex();
+    std::stable_sort(indices.begin(),indices.end(),[&](int a,int b) {
+        const auto &x=letterAt(a), &y=letterAt(b);
+        if (sort==2 && x.sender!=y.sender) return QString::localeAwareCompare(x.sender,y.sender)<0;
+        auto left=QDateTime::fromString(x.date,Qt::RFC2822Date), right=QDateTime::fromString(y.date,Qt::RFC2822Date);
+        return sort==1 ? left<right : left>right;
+    });
+    QHash<QString,QListWidgetItem *> groups;
+    bool restored=false;
+    for (int i : indices) {
+        const auto &letter=letterAt(i);
+        auto key=letter.topic();
+        if (sort==4) key += '\n' + Compose::addresses(letter.sender).value(0,letter.sender).toCaseFolded();
+        auto *item=sort>=3 && !letter.topic().isEmpty() ? groups.value(key) : nullptr;
+        if (!item) {
+            addRow(letter);
+            item=list->item(list->count()-1);
+            groups.insert(key,item);
+        }
+        auto ids=item->data(Qt::UserRole+2).toList();
+        ids.append(i);
+        item->setData(Qt::UserRole+2,ids);
+        item->setData(Qt::UserRole+3,item->data(Qt::UserRole+3).toString()+"\n"+letter.sender+" "+letter.subject);
+        if (letter.unread) {
+            item->setData(UnreadRole,true);
+        }
+        if (mode==Inbox && selectedUid && inbox.at(i).first==selectedUid) {
+            list->setCurrentItem(item);
+            restored=true;
+        }
+    }
+    for (auto *item : groups) {
+        const auto size=item->data(Qt::UserRole+2).toList().size();
+        if (size>1) item->setData(CountRole,size);
+    }
+    if (restored) select();
+    else { selectedUid=0; display({}); }
+    more->setVisible(mode==Inbox && inbox.size()>=limit && limit<2000);
+    notice->setText(mode==Files ? "Файлы на этом ПК" : connected ?
+        QString("Писем: %1   ·   Обновлено в %2").arg(inbox.size()).arg(QTime::currentTime().toString("hh:mm")) :
+        "Подключите ящик IMAP или откройте файл .eml.");
     filter();
 }
 
 void MailTab::filter() {
-    for (int i = 0; i < list->count(); ++i) {
-        auto *item = list->item(i);
-        item->setHidden(!item->text().contains(search->text().trimmed(), Qt::CaseInsensitive));
+    for (int i=0; i<list->count(); ++i) {
+        auto *item=list->item(i);
+        item->setHidden(!(item->text()+item->data(Qt::UserRole+3).toString()).contains(search->text().trimmed(),Qt::CaseInsensitive));
     }
 }
 
 void MailTab::select() {
-    auto *row = list->currentItem();
-    if (!row)
+    auto *row=list->currentItem();
+    if (!row) return;
+    if (section==Tasks) {
+        display(MailTask::read(QDir(row->data(Qt::UserRole+1).toString())));
         return;
-    if (section->currentIndex() == Tasks)
-        display(MailTask::read(QDir(row->data(Qt::UserRole + 1).toString())));
-    else if (section->currentIndex() == Files)
-        display(files.value(list->currentRow()));
-    else if (imap->ready()) {
-        display({});
-        list->setEnabled(false);
-        notice->setText("Загружаю письмо…");
-        imap->fetch(row->data(Qt::UserRole).toUInt());
     }
+    const QSignalBlocker guard(members);
+    members->clear();
+    int currentIndex=0;
+    for (const auto &value : row->data(Qt::UserRole+2).toList()) {
+        const int i=value.toInt();
+        const auto &letter=section==Files ? files.at(i) : inbox.at(i).second;
+        if (section==Inbox && selectedUid==inbox.at(i).first) currentIndex=members->count();
+        members->addItem(letter.date+" · "+letter.sender,i);
+    }
+    members->setVisible(members->count()>1);
+    members->setCurrentIndex(currentIndex);
+    showMember();
+}
+
+void MailTab::showMember() {
+    if (members->currentIndex()<0) return;
+    int i=members->currentData().toInt();
+    if (section==Files) display(files.value(i));
+    else if (imap->ready() && section==Inbox && i<inbox.size()) {
+        auto uid=inbox.at(i).first;
+        if (selectedUid==uid && !current.body.isEmpty()) return;
+        selectedUid=uid;
+        display({});
+        for (QWidget *widget : QList<QWidget*>{list,folders,members,order}) widget->setEnabled(false);
+        notice->setText("Загружаю письмо…");
+        imap->fetch(uid);
+    }
+}
+
+void MailTab::answerTask(const MailMessage &letter,const QString &answer) {
+    compose(Compose::Reply,letter,answer);
+}
+
+void MailTab::compose(Compose::Mode mode,MailMessage letter,QString answer) {
+    if (!connected) account();
+    if (!connected) return;
+    if (!imap->ready()) {
+        pendingCompose = [this,mode,letter,answer]{ compose(mode,letter,answer); };
+        notice->setText("После обновления почты откроется редактор.");
+        return;
+    }
+    composing=true;
+    const auto account = accountData;
+    Compose::open(this,account,mode,letter,answer,[this](const QByteArray &data) {
+        notice->setText("Отправлено. Сохраняю копию…");
+        folders->setEnabled(false);
+        list->setEnabled(false);
+        imap->appendSent(sentFolder,data);
+    });
+    composing=false;
 }
 
 void MailTab::display(const MailMessage &letter) {
     current = letter;
     title->setText(letter.body.isEmpty() ? letter.subject : subject(letter));
-    details->setText(letter.sender + (letter.date.isEmpty() ? QString() : "   ·   " + letter.date));
+    details->setText(letter.sender + "   ·   " + letter.date +
+                     (letter.to.isEmpty() ? QString() : "\nКому: " + letter.to.left(180)) +
+                     (letter.cc.isEmpty() ? QString() : "\nКопия: " + letter.cc.left(140)));
     preview->setPlainText(letter.body);
     preview->setPlaceholderText(!letter.subject.isEmpty() || !letter.sender.isEmpty() ?
         "Не удалось извлечь текст письма. Вложения и зашифрованные письма не поддерживаются." :
         "Выберите письмо или задачу слева");
-    if (current.body.size() > CodexSource::textLimit)
-        current.body.truncate(CodexSource::textLimit);
+
     updateActions();
+}
+
+MailMessage MailTab::taskLetter() const {
+    auto value=current;
+    value.body.truncate(CodexSource::textLimit);
+    return value;
 }
 
 void MailTab::updateActions() {
     const bool valid = !current.body.trimmed().isEmpty();
-    const bool exists = valid && MailTask::folder(current).exists("chat.json");
+    const bool exists = valid && MailTask::folder(taskLetter()).exists("chat.json");
+    for (auto *button : responseButtons) button->setEnabled(valid);
     task->setText(exists ? "Открыть задачу" : "Создать задачу");
     for (auto *button : {summary, reply, task})
         button->setEnabled(valid);
@@ -355,5 +685,5 @@ void MailTab::updateActions() {
     privacy->setText((preview->document()->characterCount() > CodexSource::textLimit + 1 ?
         QString("В задачу попадут первые 80 000 символов. ") : QString()) +
         "Действия сохраняют текст письма в aiassist и открывают чат. Передача в Codex — по кнопке «Отправить». "
-        "Чанда не отправляет почту.");
+        "Для отправки письма используйте отдельный редактор.");
 }

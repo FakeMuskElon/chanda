@@ -1079,6 +1079,13 @@ void Window::openMail() {
             return;
         }
     auto *mail = new MailTab(tabs);
+    connect(mail,&MailTab::newMail,this,[this,mail] {
+        tabs->setTabText(tabs->indexOf(mail),"Почта •");
+        status("Есть новые письма.");
+    });
+    connect(tabs,&QTabWidget::currentChanged,mail,[this,mail](int i) {
+        if (tabs->widget(i)==mail) tabs->setTabText(i,"Почта");
+    });
     connect(mail, &MailTab::taskRequested, this, [this, mail](const MailMessage &letter, const QString &prompt) {
         openMailTask(letter, prompt, mail);
     });
@@ -1148,6 +1155,15 @@ Codex *Window::addCodex(const QString &path, const QJsonObject &state, CodexSour
     if (!source.title.isEmpty())
         codex->setSource(std::move(source));
     if (codex->isMailTask()) {
+        connect(codex,&Codex::emailAnswer,this,[this,codex](const QString &answer) {
+            auto letter=MailTask::read(QDir(codex->folder()));
+            if (!extensionEnabled(Extension::Mail) || letter.body.isEmpty()) {
+                status("Включите Почту и проверьте доступность письма.");
+                return;
+            }
+            openMail();
+            qobject_cast<MailTab *>(tabs->currentWidget())->answerTask(letter,answer);
+        });
         auto *saveTimer = new QTimer(codex);
         saveTimer->setSingleShot(true);
         saveTimer->setInterval(400);

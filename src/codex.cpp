@@ -470,6 +470,14 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
             }
             if (pins && !reading && index >= 0 && index < transcript.size() && transcript.at(index).toObject()["role"] == "Кодекс") {
                 menu->addSeparator();
+                if (mailTask) {
+                    const auto message = transcript.at(index).toObject();
+                    const auto selected = chat->textCursor().selection().toPlainText();
+                    const auto answer = selected.isEmpty() ? text(message,"text") : selected;
+                    if (!answer.trimmed().isEmpty() && text(message,"text").contains(answer) && !message["generatedImage"].toBool())
+                        menu->addAction(selected.isEmpty() ? "Ответить письмом…" : "В письмо только выделенное…",
+                                        this,[this,answer]{ emit emailAnswer(answer); });
+                }
                 auto *action = menu->addAction("Закрепить ответ");
                 connect(action, &QAction::triggered, this, [this, pinsButton, index, reply = transcript.at(index)] {
                     if (index >= transcript.size() || transcript.at(index) != reply)
@@ -634,6 +642,26 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
         context->setObjectName("codexContext");
         context->setText("Контекст…");
         actions->addWidget(context);
+        if (mailTask) {
+            auto *mail = new QToolButton(body);
+            mail->setObjectName("emailSelection");
+            mail->setText("В письмо…");
+            mail->setToolTip("Выделите готовый текст в одном ответе Codex");
+            actions->addWidget(mail);
+            connect(mail,&QToolButton::clicked,this,[this] {
+                const auto chosen=chat->textCursor().selection().toPlainText();
+                for (const auto &value : std::as_const(transcript)) {
+                    const auto entry=value.toObject();
+                    if (!chosen.trimmed().isEmpty() && entry["role"]=="Кодекс" &&
+                        !entry["generatedImage"].toBool() && text(entry,"text").contains(chosen)) {
+                        emit emailAnswer(chosen);
+                        return;
+                    }
+                }
+                QMessageBox::information(this,"Ответ письмом",
+                    "Выделите готовый текст в одном ответе Codex или щёлкните по ответу правой кнопкой и выберите «Ответить письмом…».");
+            });
+        }
         connect(context, &QToolButton::clicked, this, [this] {
             QStringList lines;
             for (const auto &entry : std::as_const(transcript)) {
