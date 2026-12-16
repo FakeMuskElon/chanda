@@ -474,7 +474,7 @@ private slots:
         QTest::mouseClick(log->viewport(), Qt::LeftButton, Qt::NoModifier, point("Документ"));
         auto *editor = qobject_cast<TextEditor *>(tabs->currentWidget());
         QVERIFY(editor);
-        QCOMPARE(editor->path(), file);
+        QCOMPARE(editor->path(), QFileInfo(file).canonicalFilePath());
         tabs->tabCloseRequested(tabs->currentIndex());
         QCOMPARE(tabs->currentWidget(), chat);
         QVERIFY(triggerContextAction(log, point("Документ"), "Открыть директорию расположения"));
@@ -1099,7 +1099,7 @@ private slots:
         auto *edit = tabs->currentWidget()->findChild<QPlainTextEdit *>("editorText");
         QVERIFY(edit);
         QVERIFY(triggerContextAction(edit, QPoint(10, 10), "Копировать путь"));
-        QCOMPARE(QApplication::clipboard()->text(), QDir::toNativeSeparators(path));
+        QCOMPARE(QApplication::clipboard()->text(), QDir::toNativeSeparators(QFileInfo(path).canonicalFilePath()));
     }
 
     void textEditorUnicode_data() {
@@ -2552,10 +2552,10 @@ frames = [
     }
 #endif
 
-#if defined(CHANDA_MEDIA_PLAYER) && defined(Q_OS_WIN)
+#ifdef CHANDA_MEDIA_PLAYER
     void optionalMediaPlayback() {
         if (!qEnvironmentVariableIsSet("CHANDA_CHECK_MEDIA"))
-            QSKIP("Optional check against the downloadable player");
+            QSKIP("Optional media player check");
         QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++");
         prefs.remove("extensions/player");
         prefs.remove("sidebar");
@@ -2565,13 +2565,16 @@ frames = [
         auto *settings = window.findChild<QDialog *>("appSettings");
         QVERIFY(settings);
         auto *enable = settings->findChild<QCheckBox *>("enableMediaPlayer");
-        auto *label = settings->findChild<QLabel *>("playerInstallStatus");
         auto *button = window.findChild<QToolButton *>("quickPlayer");
-        QVERIFY(enable && label && button && !enable->isChecked() && button->isHidden());
+        QVERIFY(enable && button && !enable->isChecked() && button->isHidden());
         enable->click();
+#ifdef Q_OS_WIN
+        auto *label = settings->findChild<QLabel *>("playerInstallStatus");
+        QVERIFY(label);
         QTRY_VERIFY_WITH_TIMEOUT(label->text() == "Плеер установлен." || label->text().startsWith("Не удалось") ||
                                  label->text().startsWith("Загрузка прервалась") || label->text().startsWith("Контрольная сумма"), 180000);
         QVERIFY2(label->text() == "Плеер установлен.", qPrintable(label->text()));
+#endif
         settings->close();
         auto *tabs = window.findChild<QTabWidget *>("mainTabs");
         auto *origin = qobject_cast<Browser *>(tabs->currentWidget());
@@ -2690,6 +2693,7 @@ frames = [
             verify(video, "hasVideo");
     }
 
+#ifdef Q_OS_WIN
     void optionalCodexPackage() {
         if (!qEnvironmentVariableIsSet("CHANDA_CHECK_CODEX_PACKAGE"))
             QSKIP("Optional check against the downloadable Codex CLI");
@@ -2703,6 +2707,7 @@ frames = [
         QCOMPARE(codex.exitCode(), 0);
         QVERIFY(codex.readAllStandardOutput().contains("0.174.0"));
     }
+#endif
 #endif
 
     void installedCodexLimits() {

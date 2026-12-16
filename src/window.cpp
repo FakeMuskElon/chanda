@@ -589,7 +589,11 @@ void Window::openSettings() {
         extensionLayout->addWidget(group);
     };
 #ifdef CHANDA_WEB_BROWSER
+#ifdef Q_OS_WIN
     row(Extension::Web, "Браузер", "enableWebBrowser", "При первом включении скачивается Chromium (132 МБ).");
+#else
+    row(Extension::Web, "Браузер", "enableWebBrowser", "Chromium входит в сборку.");
+#endif
 #endif
 #ifdef CHANDA_MEDIA_PLAYER
 #ifdef Q_OS_WIN
@@ -598,7 +602,11 @@ void Window::openSettings() {
     row(Extension::Player, "Плеер аудио и видео", "enableMediaPlayer", {});
 #endif
 #endif
+#ifdef Q_OS_WIN
     row(Extension::Codex, "Codex", "enableCodexExtension", "Использует установленный Codex CLI или скачивает его для Windows x64 (162 МБ).", codexPackage);
+#else
+    row(Extension::Codex, "Codex", "enableCodexExtension", "Использует установленный Codex CLI.", codexPackage);
+#endif
     row(Extension::Farm, "ИИ-ферма", "enableAiFarm", "OpenAI, Claude, Gemini, DeepSeek и Kimi. Ключи и модели — в «Подключения…» на вкладке фермы.");
     if (sshPackage)
         row(Extension::Ssh, "SSH-клиент", "enableSsh", "Интерактивный терминал PuTTY (1,7 МБ).", sshPackage);
