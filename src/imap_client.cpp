@@ -223,6 +223,7 @@ void ImapClient::line(const QByteArray &data) {
     timeout.stop();
     tag.clear();
     if (phase == Phase::Login) {
+        emit authenticated();
         send(Phase::Folders, "LIST \"\" \"*\"");
     } else if (phase == Phase::Status) {
         send(Phase::Examine, "EXAMINE " + quote(QString::fromUtf8(mailbox)));

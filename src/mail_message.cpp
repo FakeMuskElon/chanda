@@ -30,27 +30,61 @@ QByteArray quotedPrintable(QByteArray data, bool header = false) {
 }
 
 QString decode(const QByteArray &data, const QByteArray &charset) {
-    const auto name = charset.toLower();
-    if (name == "windows-1251" || name == "cp1251") {
-        static const QString lower = QStringLiteral(
-            "ЂЃ‚ѓ„…†‡€‰Љ‹ЊЌЋЏђ‘’“”•–—�™љ›њќћџ"
-            "\u00a0ЎўЈ¤Ґ¦§Ё©Є«¬\u00ad®Ї°±Ііґµ¶·ё№є»јЅѕї");
+    auto name = charset.trimmed().toLower().split('*').first();
+    name.replace('_', '-');
+    name.replace("'", "");
+    // Qt builds without ICU may not provide these legacy mail charsets.
+    // Each table maps bytes 0x80 through 0xff to Unicode.
+    static constexpr char16_t windows1251[] =
+        u"ЂЃ‚ѓ„…†‡€‰Љ‹ЊЌЋЏђ‘’“”•–—�™љ›њќћџ"
+        u"\u00a0ЎўЈ¤Ґ¦§Ё©Є«¬\u00ad®Ї°±Ііґµ¶·ё№є»јЅѕї"
+        u"АБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ"
+        u"абвгдежзийклмнопрстуфхцчшщъыьэюя";
+    static constexpr char16_t koi8r[] =
+        u"─│┌┐└┘├┤┬┴┼▀▄█▌▐░▒▓⌠■∙√≈≤≥\u00a0⌡°²·÷"
+        u"═║╒ё╓╔╕╖╗╘╙╚╛╜╝╞╟╠╡Ё╢╣╤╥╦╧╨╩╪╫╬©"
+        u"юабцдефгхийклмнопярстужвьызшэщчъ"
+        u"ЮАБЦДЕФГХИЙКЛМНОПЯРСТУЖВЬЫЗШЭЩЧЪ";
+    static constexpr char16_t koi8u[] =
+        u"─│┌┐└┘├┤┬┴┼▀▄█▌▐░▒▓⌠■∙√≈≤≥\u00a0⌡°²·÷"
+        u"═║╒ёє╔ії╗╘╙╚╛ґ╝╞╟╠╡ЁЄ╣ІЇ╦╧╨╩╪Ґ╬©"
+        u"юабцдефгхийклмнопярстужвьызшэщчъ"
+        u"ЮАБЦДЕФГХИЙКЛМНОПЯРСТУЖВЬЫЗШЭЩЧЪ";
+    static constexpr char16_t cp866[] =
+        u"АБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ"
+        u"абвгдежзийклмноп░▒▓│┤╡╢╖╕╣║╗╝╜╛┐"
+        u"└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀"
+        u"рстуфхцчшщъыьэюяЁёЄєЇїЎў°∙·√№¤■\u00a0";
+    static constexpr char16_t iso88595[] =
+        u"\u0080\u0081\u0082\u0083\u0084\u0085\u0086\u0087\u0088\u0089\u008a\u008b\u008c\u008d\u008e\u008f\u0090\u0091\u0092\u0093\u0094\u0095\u0096\u0097\u0098\u0099\u009a\u009b\u009c\u009d\u009e\u009f"
+        u"\u00a0ЁЂЃЄЅІЇЈЉЊЋЌ\u00adЎЏАБВГДЕЖЗИЙКЛМНОП"
+        u"РСТУФХЦЧШЩЪЫЬЭЮЯабвгдежзийклмноп"
+        u"рстуфхцчшщъыьэюя№ёђѓєѕіїјљњћќ§ўџ";
+    const auto singleByte = [&data](const char16_t *table) {
         QString result;
         result.reserve(data.size());
         for (const uchar byte : data)
-            result += byte < 128 ? QChar(ushort(byte)) : byte < 192 ? lower.at(byte - 128) :
-                      QChar(ushort(0x410 + byte - 192));
+            result += QChar(byte < 128 ? char16_t(byte) : table[byte - 128]);
         return result;
-    }
+    };
+    if (name == "koi8-r" || name == "koi8r" || name == "koi8") return singleByte(koi8r);
+    if (name == "koi8-u" || name == "koi8u") return singleByte(koi8u);
+    if (name == "ibm866" || name == "cp866" || name == "866") return singleByte(cp866);
+    if (name == "iso-8859-5" || name == "iso8859-5") return singleByte(iso88595);
+    if (name == "windows-1251" || name == "cp1251" || name == "win-1251" ||
+        name == "windows1251" || name == "x-cp1251" || name == "1251")
+        return singleByte(windows1251);
+    if (name.isEmpty() || name == "utf-8" || name == "utf8" || name == "us-ascii" || name == "ascii")
+        return data.isValidUtf8() ? QString::fromUtf8(data) : singleByte(windows1251);
     QStringDecoder decoder(name.constData(), QStringConverter::Flag::Stateless);
     if (decoder.isValid())
         return decoder.decode(data);
-    return QString::fromUtf8(data);
+    return data.isValidUtf8() ? QString::fromUtf8(data) : singleByte(windows1251);
 }
 
 QString headerText(const QByteArray &data) {
     static const QRegularExpression encoded(R"(=\?([^?\s]{1,60})\?([bBqQ])\?([^?]*)\?=)");
-    const auto text = QString::fromUtf8(data);
+    const auto text = decode(data, {});
     QString result;
     qsizetype start = 0;
     for (const auto &match : encoded.globalMatch(text)) {
@@ -142,7 +176,13 @@ Body extract(const QByteArray &data, int depth, int &budget) {
         bytes = QByteArray::fromBase64(bytes);
     else if (encoding == "quoted-printable")
         bytes = quotedPrintable(bytes);
-    auto text = decode(bytes, parameter(type, "charset")).trimmed();
+    auto charset = parameter(type, "charset");
+    if (mime == "text/html" && charset.isEmpty()) {
+        static const QRegularExpression meta(R"(<meta\b[^>]*\bcharset\s*=\s*['"]?([\w-]+))",
+                                             QRegularExpression::CaseInsensitiveOption);
+        charset = meta.match(QString::fromLatin1(bytes.left(8192))).captured(1).toLatin1();
+    }
+    auto text = decode(bytes, charset).trimmed();
     if (mime == "text/html") {
         if (text.size() > 1024 * 1024)
             return {};

@@ -18,6 +18,7 @@ public:
     bool ready() const;
 
 signals:
+    void authenticated();
     void error(const QString &text);
     void listing();
     void folderFound(const QByteArray &wire, const QString &separator, const QByteArray &flags);

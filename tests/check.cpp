@@ -4,6 +4,7 @@
 #include "project_context.hpp"
 #include "context_dialog.hpp"
 #include "mail_tab.hpp"
+#include "mail_credentials.hpp"
 #include "mail_task.hpp"
 #include "imap_client.hpp"
 #include <QNetworkAccessManager>
@@ -1650,6 +1651,43 @@ private slots:
         localMode->click();
         synced.findChild<QListWidget *>("contextNotes")->setCurrentRow(0);
         QCOMPARE(synced.findChild<QPlainTextEdit *>("contextText")->toPlainText(), "Общая заметка");
+    }
+
+    void mailCredentials() {
+        QTemporaryDir profile;
+        QVERIFY(profile.isValid());
+        const auto key = MailCredentials::target(profile.path(),"test","localhost",993,"localhost",587);
+        QVERIFY(key != MailCredentials::target(profile.path(),"test","localhost",993,"other",587));
+        QVERIFY(key != MailCredentials::target(profile.path(),"other","localhost",993,"localhost",587));
+#ifdef Q_OS_WIN
+        QVERIFY(MailCredentials::load(key).isEmpty());
+        QVERIFY(MailCredentials::save(key,"test","Пример + test"));
+        const auto cleanup = qScopeGuard([&] { MailCredentials::forget(key); });
+        QCOMPARE(MailCredentials::load(key),"Пример + test");
+        QVERIFY(MailCredentials::forget(key));
+        QVERIFY(MailCredentials::load(key).isEmpty());
+#endif
+    }
+
+    void mailCyrillic() {
+        for (const auto &pair : QList<QPair<QByteArray,QByteArray>>{
+                 {"windows-1251","cff0e8e2e5f2"}, {"KOI8-R","f0d2c9d7c5d4"},
+                 {"koi8_u","f0d2c9d7c5d4"}, {"CP866","8fe0a8a2a5e2"},
+                 {"iso-8859-5","bfe0d8d2d5e2"}}) {
+            const auto body = QByteArray::fromHex(pair.second).toBase64();
+            const auto word = "=?" + pair.first + "?B?" + body + "?=";
+            const auto letter = MailMessage::parse("Subject: " + word + "\r\nFrom: " + word +
+                " <test@example.org>\r\nTo: " + word + "\r\nContent-Type: text/plain; charset=\"" +
+                pair.first + "\"\r\nContent-Transfer-Encoding: base64\r\n\r\n" + body);
+            QCOMPARE(letter.subject, "Привет");
+            QCOMPARE(letter.sender, "Привет <test@example.org>");
+            QCOMPARE(letter.to, "Привет");
+            QCOMPARE(letter.body, "Привет");
+        }
+        auto raw = QByteArray::fromHex("cff0e8e2e5f2");
+        QCOMPARE(MailMessage::parse("Subject: "+raw+"\n\n"+raw).subject,"Привет");
+        QCOMPARE(MailMessage::parse("Subject: x\n\n"+raw).body,"Привет");
+        QCOMPARE(MailMessage::parse("Subject: Тест\n\nПривет").body,"Привет");
     }
 
     void mailDecoding() {

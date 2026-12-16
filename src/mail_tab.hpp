@@ -32,6 +32,12 @@ protected:
 private:
     void compose(Compose::Mode mode, MailMessage letter, QString answer = {});
     void account();
+    void startAccount(const QString &host, quint16 port);
+    void restoreAccount();
+    void forgetPassword();
+    QPushButton *forgetButton;
+    QString credentialTarget;
+    bool rememberAfterLogin = false;
     void changeFolder();
     void resetFolders();
     void addFolder(const QByteArray &wire, const QString &separator, const QByteArray &flags);
