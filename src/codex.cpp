@@ -81,6 +81,17 @@ QString Codex::executable() {
 #endif
     if (!found.isEmpty())
         return found;
+#ifdef Q_OS_MACOS
+    // Finder starts apps without the user's interactive shell PATH.
+    QStringList paths{"/opt/homebrew/bin", "/usr/local/bin", QDir::home().filePath(".local/bin"),
+                      "/Applications/Codex.app/Contents/Resources",
+                      QDir::home().filePath("Applications/Codex.app/Contents/Resources")};
+    const QDir extensions(QDir::home().filePath(".vscode/extensions"));
+    const auto arch = QSysInfo::currentCpuArchitecture() == "arm64" ? "aarch64" : "x86_64";
+    for (const auto &info : extensions.entryInfoList({"openai.chatgpt-*"}, QDir::Dirs, QDir::Time))
+        paths.append(QDir(info.absoluteFilePath()).filePath(QString("bin/macos-%1").arg(arch)));
+    return QStandardPaths::findExecutable("codex", paths);
+#endif
 #ifdef Q_OS_WIN
     const QDir extensions(QDir::home().filePath(".vscode/extensions"));
     for (const auto &info : extensions.entryInfoList({"openai.chatgpt-*"}, QDir::Dirs, QDir::Name | QDir::Reversed)) {
@@ -120,8 +131,23 @@ bool sameFolder(const QString &first, const QString &second) {
 #ifdef Q_OS_WIN
     return normalize(first).compare(normalize(second), Qt::CaseInsensitive) == 0;
 #else
-    return normalize(first) == normalize(second);
+    if (normalize(first) == normalize(second))
+        return true;
+    // The server reports a physical cwd even if the chat used a symlink (e.g. /var on macOS).
+    const auto physical = QFileInfo(first).canonicalFilePath();
+    return !physical.isEmpty() && physical == QFileInfo(second).canonicalFilePath();
 #endif
+}
+
+QUrl imageKey(const QUrl &url) {
+#ifdef Q_OS_UNIX
+    if (url.isLocalFile() && url.host().isEmpty()) {
+        const auto physical = QFileInfo(url.toLocalFile()).canonicalFilePath();
+        if (!physical.isEmpty())
+            return QUrl::fromLocalFile(physical);
+    }
+#endif
+    return url;
 }
 
 constexpr int maxAttachments = 6;
@@ -2098,7 +2124,7 @@ void Codex::render() {
     QString html;
     QSet<QUrl> shownImages;
     const CodexLinks::ImageRenderer preview = [this, &shownImages](const QUrl &url, const QString &label) {
-        return shownImages.contains(url) ? QString{} : chat->imageHtml(url, label);
+        return shownImages.contains(imageKey(url)) ? QString{} : chat->imageHtml(url, label);
     };
     const auto put = [this, &html, &preview, &shownImages](const QJsonObject &item, qsizetype index) {
         const auto role = text(item, "role");
@@ -2117,9 +2143,9 @@ void Codex::render() {
                 if (!message.endsWith('.'))
                     body += " · недоступно";
             } else {
-                shownImages.insert(url);
+                shownImages.insert(imageKey(url));
                 if (item.contains("imagePath"))
-                    shownImages.insert(QUrl::fromLocalFile(text(item, "imagePath")));
+                    shownImages.insert(imageKey(QUrl::fromLocalFile(text(item, "imagePath"))));
             }
         } else {
             body = role == "Кодекс" ? CodexLinks::toHtml(message, directory, preview)
