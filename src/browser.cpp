@@ -28,7 +28,6 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSaveFile>
-#include <QRegularExpression>
 #include <QPointer>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -74,25 +73,6 @@ QString displayName(const Files::Location &location) {
     const QString name = QFileInfo(location.archive && !location.archiveFolder.isEmpty()
         ? location.archiveFolder : location.path).fileName();
     return name.isEmpty() ? QDir::toNativeSeparators(location.path) : name;
-}
-
-bool validName(const QString &part) {
-    if (part.isEmpty() || part == "." || part == ".." || part.contains('/') || part.contains(QChar::Null))
-        return false;
-#ifdef Q_OS_WIN
-    static const QRegularExpression reserved(
-        QStringLiteral(R"(^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³])(?:\.|$))"),
-        QRegularExpression::CaseInsensitiveOption);
-    if (part.endsWith('.') || part.endsWith(' ') || reserved.match(part).hasMatch())
-        return false;
-    for (const auto ch : part)
-        if (ch.unicode() < 32)
-            return false;
-    for (QChar ch : QStringLiteral("\\:*?\"<>|"))
-        if (part.contains(ch))
-            return false;
-#endif
-    return true;
 }
 
 QStringList localPaths(const QMimeData *data) {
@@ -932,6 +912,25 @@ void Browser::contextMenu(const QPoint &point) {
     if (!items.isEmpty())
         menu.addAction(items.size() == 1 ? "Копировать путь" : "Копировать пути", this, &Browser::copyPaths);
     if (!location.archive) {
+        if (!items.isEmpty()) {
+            menu.addSeparator();
+            if (items.size() == 1 && !items.first().directory &&
+                items.first().name.endsWith(".zip", Qt::CaseInsensitive)) {
+                const QFileInfo archive(items.first().path);
+                auto name = archive.completeBaseName();
+                if (!Files::validName(name))
+                    name = "Архив";
+                auto target = archive.absoluteDir().filePath(name);
+                if (QFileInfo::exists(target) || QFileInfo(target).isSymLink())
+                    target = Files::collisionFree(target);
+                auto *unpack = menu.addAction("Распаковать ZIP", this, [this, archive, target] {
+                    runZip({archive.absoluteFilePath()}, target, true);
+                });
+                unpack->setStatusTip("Распаковать в " + QDir::toNativeSeparators(target));
+            }
+            menu.addAction("Архивировать в ZIP…", this, [this, items] { createZip(items); });
+            menu.addSeparator();
+        }
         QStringList media;
         for (const auto &entry : items)
             if (!entry.directory && window->canPlayMedia(entry.path))
@@ -966,7 +965,7 @@ void Browser::create(bool directory) {
         "Имя", QLineEdit::Normal, {}, &ok);
     if (!ok)
         return;
-    if (!validName(name)) {
+    if (!Files::validName(name)) {
         window->status("Имя недопустимо.");
         return;
     }
@@ -991,7 +990,7 @@ void Browser::rename() {
                                            QLineEdit::Normal, entry.name, &ok);
     if (!ok || name == entry.name)
         return;
-    if (!validName(name)) {
+    if (!Files::validName(name)) {
         window->status("Имя недопустимо.");
         return;
     }
@@ -1206,6 +1205,64 @@ void Browser::transfer(const QStringList &paths, const QString &target, bool mov
                 errors.append(result);
         }
         return errors;
+    }));
+}
+
+void Browser::createZip(const QList<Files::Entry> &items) {
+    QStringList paths;
+    for (const auto &entry : items)
+        paths.append(entry.path);
+    const QFileInfo first(paths.first());
+    const auto parent = paths.size() == 1 ? first.absoluteDir() : QDir(folder());
+    auto stem = items.first().directory ? first.fileName() : first.completeBaseName();
+    if (paths.size() > 1 || stem.isEmpty())
+        stem = "Архив";
+    auto target = parent.filePath(stem + ".zip");
+    if (QFileInfo::exists(target) || QFileInfo(target).isSymLink())
+        target = Files::collisionFree(target);
+    auto *dialog = new QInputDialog(this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setObjectName("createZipDialog");
+    dialog->setWindowTitle("Архивировать в ZIP");
+    dialog->setLabelText(QString("Имя архива · выбрано объектов: %1").arg(items.size()));
+    dialog->setTextValue(QFileInfo(target).fileName());
+    dialog->setOkButtonText("Создать");
+    dialog->setCancelButtonText("Отмена");
+    connect(dialog, &QDialog::accepted, this, [this, paths, parent, dialog] {
+        auto name = dialog->textValue().trimmed();
+        if (!Files::validName(name)) {
+            window->status("Имя архива недопустимо.");
+            return;
+        }
+        if (!name.endsWith(".zip", Qt::CaseInsensitive))
+            name += ".zip";
+        runZip(paths, parent.filePath(name), false);
+    });
+    dialog->open();
+}
+
+void Browser::runZip(const QStringList &paths, const QString &destination, bool unpack) {
+    window->status(unpack ? "Распаковка ZIP…" : "Создание ZIP…");
+    auto *job = new QFutureWatcher<QString>(window);
+    connect(job, &QFutureWatcher<QString>::finished, window,
+        [job, owner = window, browser = QPointer<Browser>(this), destination, unpack] {
+            const auto error = job->result();
+            job->deleteLater();
+            if (!error.isEmpty()) {
+                owner->status(error);
+                return;
+            }
+            owner->status((unpack ? QString("ZIP распакован: ") : QString("Создан архив: ")) +
+                          QDir::toNativeSeparators(destination));
+            if (browser && !browser->location.archive &&
+                QDir(browser->folder()) == QFileInfo(destination).absoluteDir()) {
+                browser->view->clearSelection();
+                browser->selection = destination;
+                browser->reload();
+            }
+        });
+    job->setFuture(QtConcurrent::run([paths, destination, unpack] {
+        return unpack ? Files::unpackZip(paths.first(), destination) : Files::createZip(paths, destination);
     }));
 }
 

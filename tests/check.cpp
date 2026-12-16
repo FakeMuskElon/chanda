@@ -712,6 +712,92 @@ private slots:
         QCOMPARE(Files::extract(archive, list.entries.first(), out), QString{});
         QCOMPARE(get(out), QByteArray("hello"));
         QVERIFY(!Files::extract(archive, list.entries.first(), archive.path).isEmpty());
+        const auto unsafe = tmp.filePath("unsafe");
+        QVERIFY(!Files::unpackZip(archive.path, unsafe).isEmpty());
+        QVERIFY(!QFileInfo::exists(unsafe));
+        QVERIFY(!QFileInfo::exists(tmp.filePath("escape.txt")));
+    }
+
+    void zipRoundTrip() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QDir root(tmp.path());
+        QVERIFY(root.mkpath("Отчёты/пустая"));
+        QVERIFY(root.mkpath("Отчёты/вложенные"));
+        const auto small = root.filePath("задача.txt");
+        const auto large = root.filePath("Отчёты/вложенные/данные.bin");
+        const auto empty = root.filePath("Отчёты/пустой.txt");
+        QByteArray payload(512 * 1024, Qt::Uninitialized);
+        for (int i = 0; i < payload.size(); ++i)
+            payload[i] = char((i * 13 + i / 256) % 256);
+        QVERIFY(put(small, "OK"));
+        QVERIFY(put(large, payload));
+        QVERIFY(put(empty, {}));
+        const auto zip = root.filePath("Данные.zip");
+        QCOMPARE(Files::createZip({small, root.filePath("Отчёты"), large}, zip), QString());
+        QCOMPARE(Files::archiveMember(zip, "задача.txt", 1024), QByteArray("OK"));
+        QCOMPARE(Files::archiveMember(zip, "Отчёты/вложенные/данные.bin", payload.size()), payload);
+        const auto out = root.filePath("Результат");
+        QCOMPARE(Files::unpackZip(zip, out), QString());
+        QVERIFY(QFileInfo(out + "/Отчёты/пустая").isDir());
+        QVERIFY(QFileInfo(out + "/Отчёты/пустой.txt").isFile());
+        QCOMPARE(get(out + "/задача.txt"), QByteArray("OK"));
+        QCOMPARE(get(out + "/Отчёты/вложенные/данные.bin"), payload);
+        QCOMPARE(get(large), payload);
+        QVERIFY(!Files::createZip({small}, zip).isEmpty());
+        QVERIFY(!Files::unpackZip(zip, out).isEmpty());
+        QCOMPARE(get(out + "/Отчёты/вложенные/данные.bin"), payload);
+        const auto broken = root.filePath("broken.zip");
+        QVERIFY(!Files::createZip({small, root.filePath("missing")}, broken).isEmpty());
+        QVERIFY(!QFileInfo::exists(broken));
+        QVERIFY(put(broken, "not a zip"));
+        QVERIFY(!Files::unpackZip(broken, root.filePath("broken")).isEmpty());
+        QVERIFY(!root.exists("broken"));
+        QVERIFY(root.entryList({".chanda-*"}, QDir::Dirs | QDir::Hidden).isEmpty());
+    }
+
+    void zipContextMenu() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        QVERIFY(put(tmp.filePath("один.txt"), "first"));
+        QVERIFY(put(tmp.filePath("два.txt"), "second"));
+        Window window(tmp.path());
+        window.show();
+        auto *tabs = window.findChild<QTabWidget *>("mainTabs");
+        auto *view = tabs->currentWidget()->findChild<QTableView *>("fileList");
+        QVERIFY(view);
+        QTRY_COMPARE(view->model()->rowCount(), 2);
+        const auto first = view->model()->index(0, 0);
+        view->selectAll();
+        QCOMPARE(view->selectionModel()->selectedRows().size(), 2);
+        QVERIFY(triggerContextAction(view, view->visualRect(first).center(), "Архивировать в ZIP…"));
+        auto *dialog = view->window()->findChild<QInputDialog *>("createZipDialog");
+        QVERIFY(dialog);
+        QCOMPARE(dialog->textValue(), "Архив.zip");
+        dialog->setTextValue("Сборка");
+        dialog->accept();
+        const auto zip = tmp.filePath("Сборка.zip");
+        QTRY_VERIFY(QFileInfo::exists(zip));
+        QTRY_COMPARE(view->model()->rowCount(), 3);
+        QCOMPARE(Files::archiveMember(zip, "один.txt", 128), QByteArray("first"));
+        QCOMPARE(Files::archiveMember(zip, "два.txt", 128), QByteArray("second"));
+        const auto unpack = [&] {
+            for (int i = 0; i < view->model()->rowCount(); ++i) {
+                const auto idx = view->model()->index(i, 0);
+                if (idx.data().toString() == "Сборка.zip") {
+                    view->selectRow(i);
+                    return triggerContextAction(view, view->visualRect(idx).center(), "Распаковать ZIP");
+                }
+            }
+            return false;
+        };
+        QVERIFY(unpack());
+        QTRY_COMPARE(get(tmp.filePath("Сборка/два.txt")), QByteArray("second"));
+        QTRY_COMPARE(view->model()->rowCount(), 4);
+        QVERIFY(put(tmp.filePath("Сборка/два.txt"), "keep"));
+        QVERIFY(unpack());
+        QTRY_COMPARE(get(tmp.filePath("Сборка (2)/два.txt")), QByteArray("second"));
+        QCOMPARE(get(tmp.filePath("Сборка/два.txt")), QByteArray("keep"));
     }
     void recursiveFilterLimit() {
         mz_zip_archive writer{};

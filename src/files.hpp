@@ -56,6 +56,9 @@ Listing list(const Location &where, const QString &query, bool deep, bool hidden
              const Filter &filter = {});
 Preview preview(const Location &where, const Entry &entry);
 QString extract(const Location &where, const Entry &entry, const QString &destination);
+bool validName(const QString &part);
+QString createZip(const QStringList &paths, const QString &destination);
+QString unpackZip(const QString &archive, const QString &destination);
 QString transfer(const QString &source, const QString &destination, bool move, bool replace);
 QString collisionFree(const QString &path);
 QString terminal(const QString &path);
