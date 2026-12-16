@@ -1768,6 +1768,48 @@ private slots:
         QVERIFY(clean);
     }
 
+    void mailOutgoingAttachments() {
+        OutgoingMail out;
+        out.from="sender@example.org";
+        out.to="other@example.org";
+        out.subject="Файлы";
+        out.body="Проверьте документы";
+        out.attachments={{"Отчёт 1 + %.bin",QByteArray::fromHex("000d0aff"),1},{"empty.txt",{},2}};
+        QCOMPARE(out.prepare(),QString());
+        auto read = MailMessage::parse(out.bytes);
+        QCOMPARE(read.body,out.body);
+        QCOMPARE(read.attachments.size(),2);
+        QCOMPARE(read.attachments.first().name,out.attachments.first().name);
+        QCOMPARE(read.attachments.first().bytes,out.attachments.first().bytes);
+        QVERIFY(read.attachments.last().bytes.isEmpty());
+        out.body.clear();
+        QCOMPARE(out.prepare(),QString());
+        out.attachments.first().name="bad\r\nBcc: other@example.org";
+        QVERIFY(!out.prepare().isEmpty());
+        QVERIFY(out.bytes.isEmpty());
+        out.attachments={{"large.zip",QByteArray(8*1024*1024,'x'),1}};
+        QVERIFY(!out.prepare().isEmpty());
+        QVERIFY(out.bytes.isEmpty());
+
+        bool checked = false;
+        QTimer::singleShot(0,qApp,[&] {
+            auto *editor = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!editor) return;
+            auto *files = editor->findChild<QListWidget*>("outgoingFiles");
+            auto *original = editor->findChild<QPushButton*>("attachOriginal");
+            auto *remove = editor->findChild<QPushButton*>("removeAttachment");
+            if (files && original && remove && files->count()==0) {
+                original->click();
+                original->click();
+                remove->click();
+                checked = files->count()==1 && files->item(0)->text().contains("Отчёт");
+            }
+            editor->reject();
+        });
+        Compose::open(nullptr,{},Compose::Forward,read,"",[](const QByteArray&){QFAIL("unexpected send");});
+        QVERIFY(checked);
+    }
+
     void mailForwardShortLogin() {
         MailMessage letter;
         letter.subject = "Проверка";

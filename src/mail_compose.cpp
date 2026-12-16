@@ -11,6 +11,12 @@
 #include <QFormLayout>
 #include <QFutureWatcher>
 #include <QLabel>
+#include <QFileDialog>
+#include <QFile>
+#include <QListWidget>
+#include <QMimeDatabase>
+#include <QMimeData>
+#include <QUrl>
 #include <QMessageBox>
 #include <QLineEdit>
 #include <QDialogButtonBox>
@@ -24,6 +30,47 @@
 
 namespace {
 const QRegularExpression address(R"([a-zA-Z0-9._%+'-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})");
+
+constexpr int attachmentLimit = 98; // The reader accepts 100 parts including envelope and text.
+const QString sizeError = "Письмо с вложениями после кодирования превышает 10 МиБ. Уберите часть файлов.";
+
+QString checkAttachment(const MailAttachment &part) {
+    static const QRegularExpression unsafe(R"([/\\\p{Cc}\p{Cf}])");
+    if (part.name.isEmpty() || part.name=="." || part.name==".." || part.name.toUtf8().size()>200 ||
+        unsafe.match(part.name).hasMatch())
+        return "Недопустимое или слишком длинное имя вложения. Переименуйте файл.";
+    return {};
+}
+
+QString fileLabel(const MailAttachment &part) {
+    return part.name + "  ·  " + QLocale().formattedDataSize(part.bytes.size());
+}
+
+void appendBase64(QByteArray &output, const QByteArray &data) {
+    const auto encoded = data.toBase64();
+    for (qsizetype i=0; i<encoded.size(); i+=76) {
+        output.append(encoded.constData()+i,qMin<qsizetype>(76,encoded.size()-i));
+        output += "\r\n";
+    }
+    if (encoded.isEmpty()) output += "\r\n";
+}
+
+class LetterBody : public QPlainTextEdit {
+public:
+    using QPlainTextEdit::QPlainTextEdit;
+    std::function<void(const QStringList &)> attach;
+protected:
+    bool canInsertFromMimeData(const QMimeData *data) const override {
+        return data->hasUrls() || QPlainTextEdit::canInsertFromMimeData(data);
+    }
+    void insertFromMimeData(const QMimeData *data) override {
+        QStringList paths;
+        for (const auto &url : data->urls())
+            if (url.isLocalFile()) paths.append(url.toLocalFile());
+        if (!paths.isEmpty() && attach && !isReadOnly()) attach(paths);
+        else QPlainTextEdit::insertFromMimeData(data);
+    }
+};
 
 QByteArray encodedSubject(const QString &subject) {
     QByteArray result, chunk;
@@ -172,7 +219,8 @@ QString OutgoingMail::prepare() {
         return m.hasMatch() && m.captured() == value && value.size() <= 254;
     };
     if (!valid(from)) return "В поле «От кого» укажите полный адрес своей почты, например name@example.org. Одного логина недостаточно.";
-    if (subject.contains('\r') || subject.contains('\n') || subject.trimmed().isEmpty() || body.trimmed().isEmpty())
+    if (subject.contains('\r') || subject.contains('\n') || subject.trimmed().isEmpty() ||
+        (body.trimmed().isEmpty() && attachments.isEmpty()))
         return "Заполните тему и текст письма.";
     for (auto field : {&to, &cc}) {
         QStringList normalized;
@@ -188,6 +236,14 @@ QString OutgoingMail::prepare() {
     }
     if (to.isEmpty()) return "Укажите адрес получателя.";
     if (body.toUtf8().size() > 5 * 1024 * 1024) return "Слишком большой текст письма.";
+    if (attachments.size()>attachmentLimit) return "Можно прикрепить не более 98 файлов.";
+    qint64 total = 0;
+    for (const auto &part : attachments) {
+        const auto error = checkAttachment(part);
+        if (!error.isEmpty()) return error;
+        total += part.bytes.size();
+        if (total > MailMessage::maxBytes) return sizeError;
+    }
     bytes = "From: " + from.toLatin1() + "\r\nTo: " + to.toLatin1() + "\r\n";
     if (!cc.isEmpty()) bytes += "Cc: " + cc.toLatin1() + "\r\n";
     bytes += "Date: " + QDateTime::currentDateTimeUtc().toString(Qt::RFC2822Date).toLatin1() +
@@ -195,11 +251,26 @@ QString OutgoingMail::prepare() {
              from.section('@',1).toLatin1() + ">\r\n";
     if (QRegularExpression(R"(^<[^<>\s]+@[^<>\s]+>$)").match(parentId).hasMatch())
         bytes += "In-Reply-To: " + parentId.toLatin1() + "\r\nReferences: " + parentId.toLatin1() + "\r\n";
-    bytes += "Subject: " + encodedSubject(subject) +
-             "\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n";
-    const auto encoded = QString(body).replace("\r\n","\n").replace("\n","\r\n").toUtf8().toBase64();
-    for (qsizetype i=0; i<encoded.size(); i+=76)
-        bytes += encoded.mid(i,76) + "\r\n";
+    bytes += "Subject: " + encodedSubject(subject) + "\r\nMIME-Version: 1.0\r\n";
+    QByteArray boundary;
+    if (!attachments.isEmpty()) {
+        boundary = "chanda-" + QUuid::createUuid().toByteArray(QUuid::WithoutBraces);
+        bytes += "Content-Type: multipart/mixed; boundary=\"" + boundary + "\"\r\n\r\n--" + boundary + "\r\n";
+    }
+    bytes += "Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n";
+    appendBase64(bytes, QString(body).replace("\r\n","\n").replace("\n","\r\n").toUtf8());
+    for (const auto &part : attachments) {
+        const auto type = QMimeDatabase().mimeTypeForFile(part.name,QMimeDatabase::MatchExtension).name().toLatin1();
+        bytes += "--" + boundary + "\r\nContent-Type: " + type + "\r\n";
+        bytes += "Content-Disposition: attachment;\r\n filename*=UTF-8''" + QUrl::toPercentEncoding(part.name) +
+                 "\r\nContent-Transfer-Encoding: base64\r\n\r\n";
+        appendBase64(bytes,part.bytes);
+    }
+    if (!boundary.isEmpty()) bytes += "--" + boundary + "--\r\n";
+    if (bytes.size()>MailMessage::maxBytes) {
+        bytes.clear();
+        return sizeError;
+    }
     return {};
 }
 
@@ -275,7 +346,7 @@ void Compose::open(QWidget *parent, const MailAccount &account, Mode mode, const
     auto *to = new QLineEdit(&dialog);
     auto *cc = new QLineEdit(&dialog);
     auto *subject = new QLineEdit(&dialog);
-    auto *body = new QPlainTextEdit(&dialog);
+    auto *body = new LetterBody(&dialog);
     body->setObjectName("outgoingBody");
     to->setObjectName("outgoingTo");
     cc->setObjectName("outgoingCc");
@@ -304,7 +375,27 @@ void Compose::open(QWidget *parent, const MailAccount &account, Mode mode, const
         body->setPlainText("\n\n---------- Пересланное письмо ----------\n" + letter.sender + "\n" +
                            letter.date + "\n" + letter.subject + "\n\n" + letter.body);
     }
-    auto *hint = new QLabel("Будет отправлен только текст из этого поля. Вложения не пересылаются.", &dialog);
+    QList<MailAttachment> parts;
+    auto *files = new QListWidget(&dialog);
+    files->setObjectName("outgoingFiles");
+    files->setMaximumHeight(96);
+    files->hide();
+    auto *tools = new QHBoxLayout;
+    auto *add = new QPushButton("Прикрепить файлы…",&dialog);
+    auto *original = new QPushButton("Из исходного письма",&dialog);
+    auto *remove = new QPushButton("Убрать",&dialog);
+    remove->setObjectName("removeAttachment");
+    for (auto *button : {add,original,remove}) {
+        button->setAutoDefault(false);
+        tools->addWidget(button);
+    }
+    original->setObjectName("attachOriginal");
+    original->setVisible(!letter.attachments.isEmpty() && mode==Forward);
+    remove->setEnabled(false);
+    tools->addStretch();
+    form->addRow(tools);
+    form->addRow(files);
+    auto *hint = new QLabel("Можно перетащить файлы в текст письма. Лимит с кодированием — 10 МиБ.", &dialog);
     hint->setWordWrap(true);
     hint->setTextFormat(Qt::PlainText);
     form->addRow(hint);
@@ -318,6 +409,64 @@ void Compose::open(QWidget *parent, const MailAccount &account, Mode mode, const
         message.setText(error);
         message.exec();
     };
+    auto alreadyAdded = [files](const QString &key) {
+        for (int i=0; i<files->count(); ++i)
+            if (files->item(i)->data(Qt::UserRole).toString()==key) return true;
+        return false;
+    };
+    auto append = [&](const MailAttachment &part, const QString &source) {
+        const auto error = checkAttachment(part);
+        if (!error.isEmpty()) { report(error); return false; }
+        if (parts.size()>=attachmentLimit) { report("Можно прикрепить не более 98 файлов."); return false; }
+        qint64 total = part.bytes.size();
+        for (const auto &other : std::as_const(parts)) total += other.bytes.size();
+        if (total*4/3 > MailMessage::maxBytes) { report(sizeError); return false; }
+        parts.append(part);
+        auto *item = new QListWidgetItem(fileLabel(part),files);
+        item->setData(Qt::UserRole,source);
+        files->show();
+        files->setCurrentItem(item);
+        remove->setEnabled(true);
+        hint->setText(QString("Прикреплено файлов: %1. При отправке используется копия на момент добавления.").arg(parts.size()));
+        return true;
+    };
+    body->attach = [&](const QStringList &paths) {
+        for (const auto &path : paths) {
+            const QFileInfo info(path);
+            const auto key = info.absoluteFilePath();
+            if (alreadyAdded(key)) continue;
+            QFile file(path);
+            if (!info.isFile() || !file.open(QIODevice::ReadOnly)) {
+                report("Не удалось открыть файл: " + info.fileName());
+                break;
+            }
+            if (file.size()>MailMessage::maxBytes) { report(sizeError); break; }
+            auto data = file.read(MailMessage::maxBytes+1);
+            if (file.error()!=QFile::NoError || data.size()!=file.size()) {
+                report("Не удалось полностью прочитать файл: " + info.fileName());
+                break;
+            }
+            if (!append({info.fileName(),data,0},key)) break;
+        }
+    };
+    QObject::connect(add,&QPushButton::clicked,&dialog,[&] {
+        body->attach(QFileDialog::getOpenFileNames(&dialog,"Прикрепить файлы"));
+    });
+    QObject::connect(original,&QPushButton::clicked,&dialog,[&] {
+        for (const auto &part : letter.attachments) {
+            const auto key = "mail:" + QString::number(part.number);
+            if (!alreadyAdded(key) && !append(part,key)) break;
+        }
+    });
+    QObject::connect(remove,&QPushButton::clicked,&dialog,[&] {
+        const int row = files->currentRow();
+        if (row<0) return;
+        parts.removeAt(row);
+        delete files->takeItem(row);
+        files->setVisible(!parts.isEmpty());
+        remove->setEnabled(!parts.isEmpty());
+        hint->setText(QString("Прикреплено файлов: %1").arg(parts.size()));
+    });
     QObject::connect(send,&QPushButton::clicked,&dialog,[&] {
         OutgoingMail mail;
         mail.from = from->text().trimmed();
@@ -325,6 +474,7 @@ void Compose::open(QWidget *parent, const MailAccount &account, Mode mode, const
         mail.cc = cc->text();
         mail.subject = subject->text();
         mail.body = body->toPlainText();
+        mail.attachments = parts;
         if (responding) mail.parentId = letter.messageId;
         auto error = mail.prepare();
         if (!error.isEmpty()) {
@@ -342,8 +492,13 @@ void Compose::open(QWidget *parent, const MailAccount &account, Mode mode, const
         auto *layout = new QVBoxLayout(&confirm);
         auto *preview = new QPlainTextEdit(&confirm);
         preview->setReadOnly(true);
+        QString summary;
+        if (!parts.isEmpty()) {
+            summary = QString("\nВложения (%1):").arg(parts.size());
+            for (const auto &part : std::as_const(parts)) summary += "\n  " + fileLabel(part);
+        }
         preview->setPlainText("От: " + mail.from + "\nКому: " + mail.to + "\nКопия: " + mail.cc +
-                              "\nТема: " + mail.subject + "\n\n" + mail.body);
+                              "\nТема: " + mail.subject + summary + "\n\n" + mail.body);
         layout->addWidget(preview);
         auto *buttons = new QDialogButtonBox(&confirm);
         auto *back = buttons->addButton("Вернуться",QDialogButtonBox::RejectRole);
@@ -354,7 +509,7 @@ void Compose::open(QWidget *parent, const MailAccount &account, Mode mode, const
         QObject::connect(buttons,&QDialogButtonBox::rejected,&confirm,&QDialog::reject);
         if (confirm.exec()!=QDialog::Accepted) return;
         dialog.sending=true;
-        send->setEnabled(false);
+        for (auto *button : {send,add,original,remove}) button->setEnabled(false);
         for (auto *edit : {from,to,cc,subject}) edit->setReadOnly(true);
         body->setReadOnly(true);
         hint->setText("Отправка…");
@@ -372,7 +527,8 @@ void Compose::open(QWidget *parent, const MailAccount &account, Mode mode, const
             report(error);
             for (auto *edit : {from,to,cc,subject}) edit->setReadOnly(false);
             body->setReadOnly(false);
-            send->setEnabled(true);
+            for (auto *button : {send,add,original}) button->setEnabled(true);
+            remove->setEnabled(!parts.isEmpty());
         }
     });
     dialog.exec();

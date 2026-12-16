@@ -13,6 +13,7 @@ struct MailAccount {
 struct OutgoingMail {
     QString from, to, cc, subject, body, parentId;
     QStringList recipients;
+    QList<MailAttachment> attachments;
     QByteArray bytes;
     QString prepare();
 };
