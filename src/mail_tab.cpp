@@ -16,6 +16,7 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QTreeWidget>
+#include <QToolButton>
 #include <QTimer>
 #include <QCheckBox>
 #include <QMessageBox>
@@ -180,7 +181,15 @@ MailTab::MailTab(QWidget *parent) : QWidget(parent), imap(new ImapClient(this)) 
     order = new QComboBox(left);
     order->setObjectName("mailOrder");
     order->addItems({"Сначала новые","Сначала старые","По отправителю","Цепочки по теме","Отправитель + тема"});
-    side->addWidget(order);
+    auto *listHeader = new QHBoxLayout;
+    auto *folderToggle = new QToolButton(left);
+    folderToggle->setObjectName("mailFolderToggle");
+    folderToggle->setText("Папки");
+    folderToggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    folderToggle->setCheckable(true);
+    listHeader->addWidget(folderToggle);
+    listHeader->addWidget(order,1);
+    side->addLayout(listHeader);
     connect(order,&QComboBox::currentIndexChanged,this,&MailTab::reload);
     search = new QLineEdit(left);
     search->setPlaceholderText("Тема или отправитель");
@@ -272,6 +281,19 @@ MailTab::MailTab(QWidget *parent) : QWidget(parent), imap(new ImapClient(this)) 
     reader->addWidget(privacy);
     split->setSizes({180, 290, 480});
     split->setChildrenCollapsible(false);
+    const auto showFolders = [this,folderToggle](bool visible) {
+        folders->setVisible(visible);
+        folderToggle->setArrowType(visible ? Qt::LeftArrow : Qt::RightArrow);
+        folderToggle->setToolTip(visible ? "Скрыть папки" : "Показать папки");
+    };
+    QSettings mailPrefs(QSettings::IniFormat,QSettings::UserScope,"Listva","Listva C++");
+    folderToggle->setChecked(mailPrefs.value("mail/foldersVisible",true).toBool());
+    showFolders(folderToggle->isChecked());
+    connect(folderToggle,&QToolButton::toggled,this,[showFolders](bool visible) {
+        showFolders(visible);
+        QSettings(QSettings::IniFormat,QSettings::UserScope,"Listva","Listva C++")
+            .setValue("mail/foldersVisible",visible);
+    });
     pages = new QStackedLayout;
     pages->addWidget(split);
     layout->addLayout(pages,1);

@@ -2037,6 +2037,29 @@ private slots:
         QVERIFY(selected);
     }
 
+    void mailFolderToggle() {
+        QSettings prefs(QSettings::IniFormat,QSettings::UserScope,"Listva","Listva C++");
+        const auto cleanup = qScopeGuard([&] { prefs.remove("mail/foldersVisible"); });
+        {
+            MailTab tab(nullptr);
+            tab.show();
+            auto *folders = tab.findChild<QTreeWidget*>("mailFolders");
+            auto *toggle = tab.findChild<QToolButton*>("mailFolderToggle");
+            QVERIFY(folders && toggle && folders->isVisible());
+            auto *selected = folders->currentItem();
+            toggle->click();
+            QVERIFY(folders->isHidden() && toggle->isVisible());
+            QVERIFY(tab.findChild<QListWidget*>("mailList")->isVisible());
+            QCOMPARE(folders->currentItem(),selected);
+        }
+        MailTab reopened(nullptr);
+        reopened.show();
+        auto *folders = reopened.findChild<QTreeWidget*>("mailFolders");
+        QVERIFY(folders->isHidden());
+        reopened.findChild<QToolButton*>("mailFolderToggle")->click();
+        QVERIFY(folders->isVisible());
+    }
+
     void mailThreads() {
         QTemporaryDir tmp;
         MailTab mail(nullptr);
