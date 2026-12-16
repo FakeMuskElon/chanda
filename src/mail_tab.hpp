@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mail_message.hpp"
+#include "openproject.hpp"
 #include <QWidget>
 #include "mail_compose.hpp"
 class Codex;
@@ -22,12 +23,15 @@ class MailTab final : public QWidget {
 public:
     explicit MailTab(QWidget *parent);
     void enableMailboxChat(bool enabled);
+    void enableProjects(bool enabled);
+    void showLinkedThread(const QString &key,const QString &thread);
     void openMailboxChat(QString thread);
     void answerTask(const MailMessage &letter, const QString &answer);
     bool importFile(const QString &path);
 
 signals:
     void newMail();
+    void createProjectTask(const ProjectOrigin &source);
     void mailboxChatRequested();
     void taskRequested(const MailMessage &letter, const QString &prompt);
 
@@ -36,7 +40,7 @@ protected:
 
 private:
     QStackedLayout *pages;
-    QPushButton *chatButton;
+    QPushButton *chatButton,*projectButton;
     Codex *mailChat = nullptr;
     QString chatAccount;
     void closeMailboxChat();

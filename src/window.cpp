@@ -12,6 +12,7 @@
 #include "extension_package.hpp"
 #include "files.hpp"
 #include "mail_tab.hpp"
+#include "openproject.hpp"
 #include "mail_task.hpp"
 #ifdef CHANDA_PDF_VIEWER
 #include "pdf_tab.hpp"
@@ -277,6 +278,11 @@ Window::Window(const QString &initial)
     mailButton->setObjectName("quickMail");
     extensions->addWidget(mailButton, 0, Qt::AlignLeft);
     connect(mailButton, &QToolButton::clicked, this, &Window::openMail);
+    projectButton = new QToolButton(side);
+    projectButton->setText("OpenProject");
+    projectButton->setObjectName("quickOpenProject");
+    extensions->addWidget(projectButton,0,Qt::AlignLeft);
+    connect(projectButton,&QToolButton::clicked,this,&Window::openProjectTab);
     farmButton = new QToolButton(side);
     farmButton->setText("ИИ-ферма");
     farmButton->setObjectName("quickFarm");
@@ -607,6 +613,7 @@ void Window::openSettings() {
 #endif
 #endif
     row(Extension::Codex, "Codex", "enableCodexExtension", "Использует установленный Codex CLI или скачивает его для Windows x64 (162 МБ).", codexPackage);
+    row(Extension::OpenProject, "OpenProject", "enableOpenProject", "Проекты, поиск задач и разбор выбранной карточки в Codex. Для подключения нужен API-токен.");
     row(Extension::Mail, "Почта", "enableMail", "Чтение входящих по IMAP и открытие .eml. Для выжимок, черновиков и задач включите Codex.");
     row(Extension::Farm, "ИИ-ферма", "enableAiFarm", "OpenAI, Claude, Gemini, DeepSeek и Kimi. Ключи и модели — в «Подключения…» на вкладке фермы.");
     if (sshPackage)
@@ -640,6 +647,7 @@ QString Window::extensionId(Extension extension) {
     case Extension::Codex: return "codex";
     case Extension::Farm: return "farm";
     case Extension::Mail: return "mail";
+    case Extension::OpenProject: return "openproject";
     case Extension::Performance: return "performance";
     case Extension::Ssh: return "ssh";
     }
@@ -670,6 +678,7 @@ void Window::refreshExtensions() {
     show(codexLimitsButton, Extension::Codex);
     show(farmButton, Extension::Farm);
     show(mailButton, Extension::Mail);
+    show(projectButton, Extension::OpenProject);
     show(mediaButton, Extension::Player);
     show(sshButton, Extension::Ssh);
     show(performanceWidget, Extension::Performance);
@@ -767,6 +776,13 @@ void Window::setExtensionEnabled(Extension extension, bool enabled) {
                 if (tabs->widget(i)->objectName() == "sshTab")
                     closeTab(i);
         }
+        break;
+    case Extension::OpenProject:
+        for (int i=0;i<tabs->count();++i)
+            if (auto *mail=qobject_cast<MailTab*>(tabs->widget(i))) mail->enableProjects(enabled);
+        if (!enabled)
+            for (int i=tabs->count()-1; i>=0; --i)
+                if (qobject_cast<OpenProjectTab*>(tabs->widget(i))) closeTab(i);
         break;
     case Extension::Mail:
         if (!enabled)
@@ -1074,6 +1090,35 @@ bool Window::openMailFile(const QString &path) {
     return true;
 }
 
+void Window::openProjectTab() {
+    if (!extensionEnabled(Extension::OpenProject)) return;
+    for (int i=0;i<tabs->count();++i)
+        if (qobject_cast<OpenProjectTab*>(tabs->widget(i))) {
+            tabs->setCurrentIndex(i);
+            return;
+        }
+    auto *page = new OpenProjectTab(tabs);
+    connect(page,&OpenProjectTab::analyze,this,[this,page](const CodexSource &source) {
+        QDir dir(QDir(AssistantDialog::workspace()).filePath("openproject"));
+        if (dir.mkpath(".")) openSourceCodex(page,source,dir.absolutePath());
+        else status("Не удалось создать папку для анализа задач.");
+    });
+    connect(page,&OpenProjectTab::openOrigin,this,[this](QString letter,QString key,QString thread) {
+        if (!extensionEnabled(Extension::Mail)) { status("Включите расширение «Почта»."); return; }
+        if (!ensureCodex()) return;
+        openMail();
+        auto *mail=qobject_cast<MailTab*>(tabs->currentWidget());
+        if (!thread.isEmpty()) mail->showLinkedThread(key,thread);
+        else {
+            auto copy=MailTask::read(QDir(MailTask::root().filePath(letter)));
+            if (copy.body.isEmpty()) { status("Копия письма недоступна."); return; }
+            openMailTask(copy,MailTask::folder(copy).exists("chat.json")?QString():QString("Разбери исходное письмо задачи."),mail);
+        }
+    });
+    tabs->setCurrentIndex(tabs->addTab(page,"OpenProject"));
+    refreshSourceActions();
+}
+
 void Window::openMail() {
     for (int i = 0; i < tabs->count(); ++i)
         if (qobject_cast<MailTab *>(tabs->widget(i))) {
@@ -1082,6 +1127,11 @@ void Window::openMail() {
         }
     auto *mail = new MailTab(tabs);
     mail->enableMailboxChat(extensionEnabled(Extension::Codex));
+    mail->enableProjects(extensionEnabled(Extension::OpenProject));
+    connect(mail,&MailTab::createProjectTask,this,[this](const ProjectOrigin &origin) {
+        openProjectTab();
+        if (auto *page=qobject_cast<OpenProjectTab*>(tabs->currentWidget())) page->fromMail(origin);
+    });
     connect(mail,&MailTab::mailboxChatRequested,this,[this,mail] {
         if (ensureCodex()) mail->openMailboxChat({});
     });
@@ -1441,7 +1491,7 @@ void Window::save() {
             widget = origin;
 #endif
         if (qobject_cast<Browser *>(widget) || qobject_cast<Codex *>(widget) || qobject_cast<AiFarm *>(widget) || qobject_cast<TextEditor *>(widget) ||
-                qobject_cast<MailTab *>(widget) || pdfOrigins.contains(widget)) {
+                qobject_cast<MailTab *>(widget) || qobject_cast<OpenProjectTab *>(widget) || pdfOrigins.contains(widget)) {
             if (i <= tabs->currentIndex())
                 active = int(savedTabs.size());
             savedTabs.append(widget);
@@ -1452,6 +1502,8 @@ void Window::save() {
     for (auto *widget : savedTabs) {
         if (auto *browser = qobject_cast<Browser *>(widget))
             state.append(browser->state());
+        else if (qobject_cast<OpenProjectTab *>(widget))
+            state.append(QJsonObject{{"kind","openproject"}});
         else if (qobject_cast<MailTab *>(widget))
             state.append(QJsonObject{{"kind", "mail"}});
         else if (auto *chat = qobject_cast<Codex *>(widget)) {
@@ -1497,6 +1549,8 @@ void Window::restore(const QString &initial) {
         const auto kind = page["kind"].toString();
         if (kind == "files")
             browsers[i] = addBrowser({}, page);
+        else if (kind == "openproject" && extensionEnabled(Extension::OpenProject))
+            openProjectTab();
         else if (kind == "mail" && extensionEnabled(Extension::Mail))
             openMail();
         else if (kind == "mailTask" && extensionEnabled(Extension::Codex)) {

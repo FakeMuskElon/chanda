@@ -53,13 +53,14 @@ private:
     void connectChatLinks(Codex *chat);
     void addFarm(const QString &folder, const QJsonObject &state = {});
     void openMail();
+    void openProjectTab();
     void openMailTask(const MailMessage &letter, const QString &prompt, MailTab *origin);
     void saveMailTask(Codex *chat);
     TextEditor *addEditor(const QString &path, bool restoring, Browser *origin = nullptr);
     void updateFavorites();
     void closeTab(int index);
     void openSettings();
-    enum class Extension { Web, Player, Codex, Performance, Ssh, Farm, Mail };
+    enum class Extension { Web, Player, Codex, Performance, Ssh, Farm, Mail, OpenProject };
     static QString extensionId(Extension extension);
     bool extensionEnabled(Extension extension) const;
     bool extensionShown(Extension extension) const;
@@ -87,7 +88,7 @@ private:
     QToolButton *codexHistoryButton = nullptr;
     QToolButton *codexLimitsButton = nullptr;
     QToolButton *farmButton = nullptr;
-    QToolButton *mailButton = nullptr;
+    QToolButton *mailButton = nullptr, *projectButton = nullptr;
     Codex *historyClient = nullptr;
     AssistantDialog *assistant = nullptr;
     PerformanceWidget *performanceWidget = nullptr;

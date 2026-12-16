@@ -5,6 +5,7 @@
 #include "context_dialog.hpp"
 #include "mail_tab.hpp"
 #include "mail_calendar.hpp"
+#include "openproject.hpp"
 #include "mail_credentials.hpp"
 #include "mail_task.hpp"
 #include "imap_client.hpp"
@@ -72,10 +73,8 @@
 #include <QTreeWidget>
 #include <QtTest>
 #include <iostream>
-#ifdef CHANDA_WEB_BROWSER
 #include <QTcpServer>
 #include <QTcpSocket>
-#endif
 
 namespace {
 bool put(const QString &path, const QByteArray &data) {
@@ -1831,6 +1830,89 @@ private slots:
         });
         Compose::open(nullptr,{},Compose::Forward,read,"",[](const QByteArray&){QFAIL("unexpected send");});
         QVERIFY(checked);
+    }
+
+    void openProjectApi() {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        bool created=false,edited=false,commented=false,searched=false;
+        const QByteArray item=R"({"id":8,"subject":"Example","lockVersion":2,"description":{"raw":"Details"},"_links":{"status":{"title":"Active"}}})";
+        connect(&server,&QTcpServer::newConnection,this,[&] {
+            auto *socket=server.nextPendingConnection();
+            connect(socket,&QTcpSocket::readyRead,socket,[&,socket] {
+                auto wire=socket->peek(socket->bytesAvailable());
+                auto header=wire.indexOf("\r\n\r\n");
+                if (header<0) return;
+                int length=0;
+                for (auto line:wire.left(header).split('\n'))
+                    if (line.toLower().startsWith("content-length:")) length=line.mid(15).trimmed().toInt();
+                if (wire.size()<header+4+length) return;
+                socket->readAll();
+                QVERIFY(wire.contains("Basic "+QByteArray("apikey:fixture").toBase64()));
+                auto body=QJsonDocument::fromJson(wire.mid(header+4)).object();
+                const auto request=wire.left(wire.indexOf('\r'));
+                QByteArray result=item;
+                if (request.startsWith("GET /api/v3/projects?"))
+                    result=R"({"total":1,"_embedded":{"elements":[{"id":2,"name":"Test"}]}})";
+                else if (request.startsWith("GET /api/v3/work_packages?")) {
+                    searched |= request.contains("filters=") && request.contains("Example");
+                    result="{\"total\":1,\"_embedded\":{\"elements\":["+item+"]}}";
+                } else if (request.startsWith("GET /api/v3/work_packages/8/activities"))
+                    result=R"({"_embedded":{"elements":[{"comment":{"raw":"A note"}}]}})";
+                else if (request.startsWith("POST /api/v3/projects/2/work_packages ")) {
+                    created=body["subject"]=="Test title" && body["description"].toObject()["raw"]=="Selected text";
+                    QVERIFY(!wire.contains("thread-secret"));
+                } else if (request.startsWith("PATCH /api/v3/work_packages/8 "))
+                    edited=body["subject"]=="Updated" && body["lockVersion"].toInt()==2;
+                else if (request.startsWith("POST /api/v3/work_packages/8/activities "))
+                    commented=body["comment"].toObject()["raw"]=="My comment";
+                else QVERIFY(request.startsWith("GET /api/v3/work_packages/8 "));
+                socket->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/hal+json\r\nContent-Length: "+
+                    QByteArray::number(result.size())+"\r\n\r\n"+result);
+                socket->disconnectFromHost();
+            });
+        });
+        OpenProjectTab tab;
+        tab.show();
+        auto button=[&](QString name){ return tab.findChild<QPushButton*>(name); };
+        tab.findChild<QLineEdit*>("opServer")->setText("http://127.0.0.1:"+QString::number(server.serverPort()));
+        tab.findChild<QLineEdit*>("opToken")->setText("fixture");
+        QTimer::singleShot(0,&tab,[] {
+            if (auto *box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+                box->button(QMessageBox::Yes)->click();
+        });
+        button("opConnect")->click();
+        auto *details=tab.findChild<QPlainTextEdit*>("opDetails");
+        QTRY_VERIFY(details->toPlainText().contains("A note"));
+        auto *query=tab.findChild<QLineEdit*>("opQuery");
+        query->setText("Example");
+        QTest::keyClick(query,Qt::Key_Return);
+        QTRY_VERIFY(searched && button("opEdit")->isEnabled());
+        tab.fromMail({{},"account","thread-secret","Selected text"});
+        auto *editor=QApplication::activeModalWidget();
+        QVERIFY(editor);
+        editor->findChild<QComboBox*>("opTarget")->setCurrentIndex(0);
+        editor->findChild<QLineEdit*>("opSubject")->setText("Test title");
+        editor->findChild<QPushButton*>("opSubmit")->click();
+        QTRY_VERIFY(created && button("opEdit")->isEnabled());
+        QSignalSpy opened(&tab,&OpenProjectTab::openOrigin);
+        button("opOrigin")->click();
+        QCOMPARE(opened.count(),1);
+        QCOMPARE(opened.first().last().toString(),"thread-secret");
+        button("opEdit")->click();
+        editor=QApplication::activeModalWidget();
+        QVERIFY(editor);
+        editor->findChild<QLineEdit*>("opSubject")->setText("Updated");
+        editor->findChild<QPushButton*>("opSubmit")->click();
+        QTRY_VERIFY(edited && button("opComment")->isEnabled());
+        button("opComment")->click();
+        editor=QApplication::activeModalWidget();
+        QVERIFY(editor);
+        editor->findChild<QPlainTextEdit*>("opText")->setPlainText("My comment");
+        editor->findChild<QPushButton*>("opSubmit")->click();
+        QTRY_VERIFY(commented && button("opEdit")->isEnabled());
+        button("opConnect")->click();
+        QVERIFY(details->toPlainText().isEmpty());
     }
 
     void mailGlobalChat() {

@@ -1,5 +1,6 @@
 #include "mail_tab.hpp"
 #include "codex.hpp"
+#include <QTextBrowser>
 #include <QStackedLayout>
 #include <QTreeWidgetItemIterator>
 #include "mail_calendar.hpp"
@@ -120,6 +121,27 @@ MailTab::MailTab(QWidget *parent) : QWidget(parent), imap(new ImapClient(this)) 
     chatButton->setObjectName("mailboxChat");
     chatButton->setToolTip("Искать и обобщать письма из всех папок в Codex");
     toolbar->addWidget(chatButton);
+    projectButton=new QPushButton("+ OpenProject",this);
+    projectButton->setObjectName("mailToProject");
+    projectButton->setToolTip("Создать задачу из письма или выделенного текста почтового чата");
+    projectButton->hide();
+    toolbar->addWidget(projectButton);
+    connect(projectButton,&QPushButton::clicked,this,[this] {
+        ProjectOrigin source;
+        if (pages->currentIndex()!=0 && mailChat) {
+            source.thread=mailChat->threadId();
+            if (source.thread.isEmpty()) { notice->setText("Сначала отправьте запрос в почтовый чат."); return; }
+            source.accountKey=chatAccount;
+            if (auto *log=mailChat->findChild<QTextBrowser*>("codexTranscript"))
+                source.excerpt=log->textCursor().selectedText().replace(QChar::ParagraphSeparator,'\n');
+        } else {
+            if (current.body.isEmpty()) { notice->setText("Сначала выберите письмо."); return; }
+            source.letter=current;
+            source.letter.attachments.clear();
+            source.letter.body.truncate(CodexSource::textLimit);
+        }
+        emit createProjectTask(source);
+    });
     chatButton->hide();
     connect(chatButton,&QPushButton::clicked,this,[this] {
         if (pages->currentIndex()!=0) {
@@ -465,6 +487,17 @@ void MailTab::closeMailboxChat() {
     mailChat=nullptr;
     page->deleteLater();
     chatButton->setText("ИИ по почте");
+}
+
+void MailTab::enableProjects(bool enabled) { projectButton->setVisible(enabled); }
+
+void MailTab::showLinkedThread(const QString &key,const QString &thread) {
+    if (!connected) account();
+    if (!connected || credentialTarget!=key) {
+        notice->setText("Для связанного чата подключите исходный ящик.");
+        return;
+    }
+    openMailboxChat(thread);
 }
 
 void MailTab::enableMailboxChat(bool enabled) {
