@@ -1,6 +1,7 @@
 #pragma once
 
 #include "codex_source.hpp"
+#include "mail_search.hpp"
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -36,6 +37,7 @@ public:
     ~Codex() override;
     static QString executable();
     void setSource(CodexSource source);
+    std::function<MailSearch::Session()> mailbox;
     bool hasSource() const { return pendingSource.has_value(); }
     void prepareDraft(const QString &prompt);
     bool isMailTask() const { return mailTask; }

@@ -156,6 +156,28 @@ int mockServer() {
         const auto method = packet["method"].toString();
         const auto params = packet["params"].toObject();
         QJsonObject result;
+        if (qEnvironmentVariableIsSet("CHANDA_TEST_MAILBOX")) {
+            if (method=="thread/start") {
+                const auto tools=params["dynamicTools"].toArray();
+                if (tools.size()!=1 || tools.first().toObject()["name"]!="chanda_mail" ||
+                    !params["developerInstructions"].toString().contains("недоверенные данные")) return 21;
+            }
+            if (method=="turn/start") {
+                emitPacket({{"id",id},{"result",QJsonObject{{"turn",QJsonObject{{"id","fixture-turn"}}}}}});
+                emitPacket({{"method","item/tool/call"},{"id","mail-query"},{"params",QJsonObject{
+                    {"threadId","fixture-thread"},{"tool","chanda_mail"},{"arguments",QJsonObject{{"action","folders"}}}}}});
+                continue;
+            }
+            if (id=="mail-query") {
+                const auto data=packet["result"].toObject();
+                if (!data["success"].toBool() || !QJsonDocument(data).toJson().contains("INBOX") ||
+                    QJsonDocument(data).toJson().contains("dummy-secret")) return 22;
+                emitPacket({{"method","turn/completed"},{"params",QJsonObject{{"threadId","fixture-thread"},
+                    {"turn",QJsonObject{{"id","fixture-turn"},{"status","completed"}}}}}});
+                if (!put(sourceCapture,"ok")) return 23;
+                continue;
+            }
+        }
         if (followups && method.startsWith("turn/")) {
             const auto input = params["input"].toArray();
             const auto prompt = input.at(0).toObject()["text"].toString();
@@ -1809,6 +1831,38 @@ private slots:
         });
         Compose::open(nullptr,{},Compose::Forward,read,"",[](const QByteArray&){QFAIL("unexpected send");});
         QVERIFY(checked);
+    }
+
+    void mailGlobalChat() {
+        QTemporaryDir root;
+        auto capture=root.filePath("capture");
+        qputenv("LISTVA_CODEX_EXE", QApplication::applicationFilePath().toUtf8());
+        qputenv("CHANDA_TEST_CONTEXT_CAPTURE", capture.toUtf8());
+        qputenv("CHANDA_TEST_MAIL","1");
+        qputenv("CHANDA_TEST_MAILBOX","1");
+        const auto cleanup = qScopeGuard([] {
+            qunsetenv("LISTVA_CODEX_EXE");
+            qunsetenv("CHANDA_TEST_CONTEXT_CAPTURE");
+            qunsetenv("CHANDA_TEST_MAIL");
+            qunsetenv("CHANDA_TEST_MAILBOX");
+        });
+        MailTab mail(nullptr);
+        auto *button=mail.findChild<QPushButton*>("mailboxChat");
+        QVERIFY(button && button->isHidden());
+        mail.enableMailboxChat(true);
+        QVERIFY(!button->isHidden());
+        Codex chat(root.path(),{{"mailboxChat",true},{"treeVisible",false}});
+        chat.mailbox=[] { return MailSearch::Session{"localhost","test","dummy-secret",1,{{"INBOX","INBOX"}}}; };
+        QVERIFY(MailSearch::run(chat.mailbox(),{{"action","read"},{"folder","other"},{"uid",1}}).contains("error"));
+        QVERIFY(MailSearch::run(chat.mailbox(),{{"action","search"},{"subject","x\r\nBAD"}}).contains("error"));
+        chat.show();
+        chat.activate();
+        QTRY_COMPARE(chat.currentStatus(),"Codex готов.");
+        auto *input=chat.findChild<QPlainTextEdit*>("codexInput");
+        input->setPlainText("Какие папки доступны?");
+        QTest::keyClick(input,Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(capture),10000);
+        QCOMPARE(get(capture),"ok");
     }
 
     void mailCalendar() {

@@ -3,6 +3,8 @@
 #include "mail_message.hpp"
 #include <QWidget>
 #include "mail_compose.hpp"
+class Codex;
+class QStackedLayout;
 class QTreeWidget;
 class QTreeWidgetItem;
 
@@ -19,17 +21,25 @@ class MailTab final : public QWidget {
     Q_OBJECT
 public:
     explicit MailTab(QWidget *parent);
+    void enableMailboxChat(bool enabled);
+    void openMailboxChat(QString thread);
     void answerTask(const MailMessage &letter, const QString &answer);
     bool importFile(const QString &path);
 
 signals:
     void newMail();
+    void mailboxChatRequested();
     void taskRequested(const MailMessage &letter, const QString &prompt);
 
 protected:
     void showEvent(QShowEvent *event) override;
 
 private:
+    QStackedLayout *pages;
+    QPushButton *chatButton;
+    Codex *mailChat = nullptr;
+    QString chatAccount;
+    void closeMailboxChat();
     void compose(Compose::Mode mode, MailMessage letter, QString answer = {});
     void account();
     void startAccount(const QString &host, quint16 port);
@@ -55,7 +65,7 @@ private:
     int unreadInbox = 0;
     quint32 nextUid = 0, selectedUid = 0;
     int limit = 100;
-    bool composing = false;
+    bool composing = false, mailboxReady = false;
     QList<QPair<quint32, MailMessage>> pending;
     std::function<void()> pendingCompose;
     void reload();

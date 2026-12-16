@@ -1,4 +1,7 @@
 #include "mail_tab.hpp"
+#include "codex.hpp"
+#include <QStackedLayout>
+#include <QTreeWidgetItemIterator>
 #include "mail_calendar.hpp"
 #include "mail_credentials.hpp"
 #include "codex_source.hpp"
@@ -112,6 +115,20 @@ MailTab::MailTab(QWidget *parent) : QWidget(parent), imap(new ImapClient(this)) 
     toolbar->addWidget(write);
     auto *calendar = new QPushButton("Календарь",this);
     toolbar->addWidget(calendar);
+    chatButton = new QPushButton("ИИ по почте",this);
+    chatButton->setObjectName("mailboxChat");
+    chatButton->setToolTip("Искать и обобщать письма из всех папок в Codex");
+    toolbar->addWidget(chatButton);
+    chatButton->hide();
+    connect(chatButton,&QPushButton::clicked,this,[this] {
+        if (pages->currentIndex()!=0) {
+            pages->setCurrentIndex(0);
+            chatButton->setText("ИИ по почте");
+            return;
+        }
+        if (!connected) account();
+        if (connected) emit mailboxChatRequested();
+    });
     const auto schedule = [this](MailMessage letter) {
         if (!connected) account();
         if (!connected) return;
@@ -255,10 +272,13 @@ MailTab::MailTab(QWidget *parent) : QWidget(parent), imap(new ImapClient(this)) 
     reader->addWidget(privacy);
     split->setSizes({180, 290, 480});
     split->setChildrenCollapsible(false);
-    layout->addWidget(split, 1);
+    pages = new QStackedLayout;
+    pages->addWidget(split);
+    layout->addLayout(pages,1);
 
     connect(connectButton, &QPushButton::clicked, this, [this] {
         if (connected) {
+            closeMailboxChat();
             imap->close();
             pendingCompose = {};
             saveButton->hide();
@@ -333,6 +353,7 @@ MailTab::MailTab(QWidget *parent) : QWidget(parent), imap(new ImapClient(this)) 
                              "Отправлено. Не удалось сохранить копию на сервере.");
     });
     connect(imap,&ImapClient::listing,this,[this] {
+        mailboxReady = true;
         listing = true;
         pending.clear();
         folders->setEnabled(false);
@@ -411,6 +432,76 @@ MailTab::MailTab(QWidget *parent) : QWidget(parent), imap(new ImapClient(this)) 
     });
     display({});
     restoreAccount();
+}
+
+void MailTab::closeMailboxChat() {
+    if (!mailChat) return;
+    auto *page=pages->widget(1);
+    pages->setCurrentIndex(0);
+    pages->removeWidget(page);
+    mailChat->mailbox={};
+    mailChat=nullptr;
+    page->deleteLater();
+    chatButton->setText("ИИ по почте");
+}
+
+void MailTab::enableMailboxChat(bool enabled) {
+    chatButton->setVisible(enabled);
+    if (!enabled) closeMailboxChat();
+}
+
+void MailTab::openMailboxChat(QString thread) {
+    if (!connected || chatButton->isHidden()) return;
+    const auto key=credentialTarget+"/chatThread";
+    QSettings prefs(QSettings::IniFormat,QSettings::UserScope,"Listva","Listva C++");
+    if (thread.isNull() && mailChat) {
+        pages->setCurrentIndex(1);
+        chatButton->setText("К письмам");
+        return;
+    }
+    if (mailChat && (mailChat->isWorking() || !mailChat->state()["draft"].toString().isEmpty())) {
+        QMessageBox::information(this,"Почта","Завершите запрос и сохраните черновик перед сменой чата.");
+        return;
+    }
+    const auto dir=QDir(MailTask::root().filePath("chats/"+credentialTarget.section('/',-1)));
+    if (!dir.mkpath(".")) {
+        notice->setText("Не удалось создать папку почтового чата.");
+        return;
+    }
+    closeMailboxChat();
+    if (thread.isNull()) thread=prefs.value(key).toString();
+    else prefs.setValue(key,thread);
+    chatAccount=credentialTarget;
+    auto *page=new QWidget(this);
+    auto *layout=new QVBoxLayout(page);
+    layout->setContentsMargins(0,0,0,0);
+    auto *info=new QLabel("ИИ по почте · Все папки · Только чтение. Результаты поиска и запрошенные письма "
+                          "передаются в Codex и могут остаться в истории чата.",page);
+    info->setWordWrap(true);
+    layout->addWidget(info);
+    mailChat=new Codex(dir.absolutePath(),{{"mailboxChat",true},{"thread",thread},{"treeVisible",false}},page);
+    mailChat->setObjectName("mailboxCodex");
+    mailChat->mailbox=[this] {
+        MailSearch::Session session{imapHost,accountData.user,accountData.password,imapPort,{}};
+        if (!connected || chatAccount!=credentialTarget || !mailboxReady) return session;
+        for (QTreeWidgetItemIterator it(folders); *it; ++it) {
+            auto wire=(*it)->data(0,Qt::UserRole).toByteArray();
+            if (!wire.isEmpty()) session.folders.insert(ImapClient::decodeFolder(wire),wire);
+        }
+        return session;
+    };
+    connect(mailChat,&Codex::threadIdentified,this,[this,key,chat=mailChat] {
+        if (chat==mailChat) QSettings(QSettings::IniFormat,QSettings::UserScope,"Listva","Listva C++")
+            .setValue(key,chat->threadId());
+    });
+    connect(mailChat,&Codex::openConversation,this,[this,dir](const QString &path,const QString &id) {
+        if (QDir(path)==dir) openMailboxChat(id.isEmpty()?QStringLiteral(""):id);
+    },Qt::QueuedConnection);
+    layout->addWidget(mailChat,1);
+    pages->addWidget(page);
+    pages->setCurrentWidget(page);
+    chatButton->setText("К письмам");
+    mailChat->activate();
 }
 
 void MailTab::persistAccount(bool remember) {
@@ -580,6 +671,7 @@ void MailTab::account() {
 }
 
 void MailTab::startAccount(const QString &host, quint16 port) {
+    if (chatAccount!=credentialTarget) closeMailboxChat();
     imapHost = host;
     imapPort = port;
     resetFolders();
@@ -607,6 +699,8 @@ bool MailTab::importFile(const QString &path) {
         notice->setText("Не удалось найти читаемый текст письма.");
         return false;
     }
+    pages->setCurrentIndex(0);
+    chatButton->setText("ИИ по почте");
     files.prepend(letter);
     folders->setCurrentItem(folders->topLevelItem(1));
     section = LocalLetters;
@@ -656,6 +750,7 @@ void MailTab::resetFolders() {
     QSignalBlocker block(folders);
     folders->clear();
     folders->setEnabled(true);
+    mailboxReady = false;
     mailbox = "INBOX";
     nextUid = selectedUid = 0;
     limit = 100;

@@ -742,6 +742,8 @@ void Window::setExtensionEnabled(Extension extension, bool enabled) {
 #endif
         break;
     case Extension::Codex:
+        for (int i=0;i<tabs->count();++i)
+            if (auto *mail=qobject_cast<MailTab*>(tabs->widget(i))) mail->enableMailboxChat(enabled);
         if (enabled) {
             if (Codex::executable().isEmpty())
                 codexPackage->start();
@@ -1079,6 +1081,10 @@ void Window::openMail() {
             return;
         }
     auto *mail = new MailTab(tabs);
+    mail->enableMailboxChat(extensionEnabled(Extension::Codex));
+    connect(mail,&MailTab::mailboxChatRequested,this,[this,mail] {
+        if (ensureCodex()) mail->openMailboxChat({});
+    });
     connect(mail,&MailTab::newMail,this,[this,mail] {
         tabs->setTabText(tabs->indexOf(mail),"Почта •");
         status("Есть новые письма.");
