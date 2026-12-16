@@ -1,6 +1,7 @@
 #pragma once
 #include "mail_message.hpp"
 #include <QStringList>
+#include <QMap>
 #include <functional>
 class QWidget;
 
@@ -17,9 +18,16 @@ struct OutgoingMail {
 };
 
 namespace Compose {
+struct Contacts {
+    QMap<QString, QString> names;
+    QStringList recent;
+    void add(const MailMessage &letter);
+    void remember(const QStringList &recipients);
+    QStringList suggestions(const QStringList &excluded) const;
+};
 enum Mode { New, Reply, All, Forward };
 QStringList addresses(const QString &header);
 QString submit(const MailAccount &account, const OutgoingMail &mail);
 void open(QWidget *parent, const MailAccount &account, Mode mode, const MailMessage &letter,
-          const QString &answer, std::function<void(const QByteArray &)> sent);
+          const QString &answer, std::function<void(const QByteArray &)> sent, Contacts contacts = {});
 }

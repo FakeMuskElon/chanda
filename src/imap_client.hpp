@@ -14,6 +14,7 @@ public:
     void appendSent(const QByteArray &folder, const QByteArray &mail);
     static QString decodeFolder(const QByteArray &wire);
     void fetch(quint32 uid);
+    void markOpened(quint32 uid);
     void close();
     bool ready() const;
 
@@ -26,10 +27,11 @@ signals:
     void header(quint32 uid, const QByteArray &raw, bool unread);
     void copyFinished(bool success);
     void message(quint32 uid, const QByteArray &raw);
+    void readStatus(quint32 uid, bool success);
     void finished();
 
 private:
-    enum class Phase { Offline, Greeting, Login, Folders, Status, Append, Examine, Headers, Ready, Message };
+    enum class Phase { Offline, Greeting, Login, Folders, Status, Append, Select, MarkRead, Headers, Ready, Message };
     void send(Phase next, const QByteArray &command);
     void read();
     void line(const QByteArray &data);
@@ -43,5 +45,5 @@ private:
     int limit = 100;
     int serial = 0;
     qsizetype remaining = 0, received = 0;
-    quint32 count = 0, requested = 0;
+    quint32 count = 0, requested = 0, opened = 0;
 };

@@ -243,6 +243,7 @@ MailTab::MailTab(QWidget *parent) : QWidget(parent), imap(new ImapClient(this)) 
             imap->close();
             pendingCompose = {};
             accountData = {};
+            contacts = {};
             resetFolders();
             list->setEnabled(true);
             order->setEnabled(true);
@@ -289,6 +290,7 @@ MailTab::MailTab(QWidget *parent) : QWidget(parent), imap(new ImapClient(this)) 
         connected = false;
         pendingCompose = {};
         accountData = {};
+        contacts = {};
         folders->setEnabled(true);
         members->setEnabled(true);
         order->setEnabled(true);
@@ -301,6 +303,7 @@ MailTab::MailTab(QWidget *parent) : QWidget(parent), imap(new ImapClient(this)) 
     });
     connect(imap,&ImapClient::folderFound,this,&MailTab::addFolder);
     connect(imap,&ImapClient::inboxStatus,this,[this](quint32 next,int unread) {
+        unreadInbox = unread;
         inboxItem->setText(0,QString("Входящие  %1").arg(unread));
         if (nextUid && next > nextUid) {
             QApplication::alert(window());
@@ -331,7 +334,31 @@ MailTab::MailTab(QWidget *parent) : QWidget(parent), imap(new ImapClient(this)) 
     connect(imap,&ImapClient::message,this,[this](quint32 uid,const QByteArray &raw) {
         if (section==Inbox && selectedUid==uid) {
             display(MailMessage::parse(raw));
-            notice->setText("Письмо открыто без изменения статуса прочтения.");
+            notice->setText("Письмо открыто.");
+            for (const auto &row : std::as_const(inbox))
+                if (row.first == uid && row.second.unread && !current.body.isEmpty())
+                    imap->markOpened(uid);
+        }
+    });
+    connect(imap,&ImapClient::readStatus,this,[this](quint32 uid,bool ok) {
+        if (!ok) {
+            notice->setText("Письмо открыто, но сервер не разрешил отметить его прочитанным.");
+            return;
+        }
+        for (auto &row : inbox) {
+            if (row.first != uid || !row.second.unread) continue;
+            row.second.unread = false;
+            if (mailbox.toUpper()=="INBOX" && unreadInbox>0)
+                inboxItem->setText(0,QString("Входящие  %1").arg(--unreadInbox));
+            break;
+        }
+        if (section != Inbox) return;
+        for (int i=0; i<list->count(); ++i) {
+            auto *item = list->item(i);
+            bool unread = false;
+            for (const auto &index : item->data(Qt::UserRole+2).toList())
+                unread |= inbox.at(index.toInt()).second.unread;
+            item->setData(UnreadRole,unread);
         }
     });
     connect(imap,&ImapClient::finished,this,[this] {
@@ -343,6 +370,8 @@ MailTab::MailTab(QWidget *parent) : QWidget(parent), imap(new ImapClient(this)) 
         if (listing) {
             listing = false;
             inbox = std::move(pending);
+            for (const auto &row : std::as_const(inbox))
+                contacts.add(row.second);
             if (pendingCompose)
                 QTimer::singleShot(0,this,std::exchange(pendingCompose,{}));
             if (section==Inbox) reload();
@@ -494,6 +523,9 @@ void MailTab::account() {
 
 void MailTab::startAccount(const QString &host, quint16 port) {
     resetFolders();
+    contacts = {};
+    QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++");
+    contacts.remember(prefs.value(credentialTarget + "/recentRecipients").toStringList());
     inbox.clear();
     section = Inbox;
     reload();
@@ -746,12 +778,17 @@ void MailTab::compose(Compose::Mode mode,MailMessage letter,QString answer) {
     }
     composing=true;
     const auto account = accountData;
-    Compose::open(this,account,mode,letter,answer,[this](const QByteArray &data) {
+    const auto target = credentialTarget;
+    Compose::open(this,account,mode,letter,answer,[this,target](const QByteArray &data) {
+        const auto sent = MailMessage::parse(data);
+        contacts.remember(Compose::addresses(sent.to + ", " + sent.cc));
+        QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++");
+        prefs.setValue(target + "/recentRecipients", contacts.recent);
         notice->setText("Отправлено. Сохраняю копию…");
         folders->setEnabled(false);
         list->setEnabled(false);
         imap->appendSent(sentFolder,data);
-    });
+    },contacts);
     composing=false;
 }
 

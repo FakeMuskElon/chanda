@@ -48,7 +48,9 @@ private:
     QPushButton *more;
     QList<QPushButton *> responseButtons;
     MailAccount accountData;
+    Compose::Contacts contacts;
     QByteArray mailbox = "INBOX", sentFolder;
+    int unreadInbox = 0;
     quint32 nextUid = 0, selectedUid = 0;
     int limit = 100;
     bool composing = false;

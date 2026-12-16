@@ -41,6 +41,8 @@
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
+#include <QCompleter>
+#include <QAbstractItemView>
 #include <QListWidget>
 #include <QMenu>
 #include <QMessageBox>
@@ -1764,6 +1766,47 @@ private slots:
         });
         Compose::open(nullptr,{},Compose::Reply,source,"Готовый ответ.",[](const QByteArray&){QFAIL("unexpected send");});
         QVERIFY(clean);
+    }
+
+    void mailContacts() {
+        MailMessage source;
+        source.sender = "\"Соколова, Анна\" <anna@example.org>";
+        source.cc = "IVAN@example.org, Second <anna@example.org>";
+        source.to = "self@example.org";
+        Compose::Contacts book;
+        book.add(source);
+        book.remember({"recent@example.org","Ivan@example.org","RECENT@example.org"});
+        QCOMPARE(book.recent.size(),2);
+        QCOMPARE(book.names.size(),3);
+        QCOMPARE(book.suggestions({"SELF@example.org","ivan@example.org"}),
+                 QStringList({"recent@example.org","anna@example.org   ·   Соколова, Анна"}));
+        bool selected = false;
+        QTimer::singleShot(0,qApp,[&] {
+            auto *dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            auto *to = dialog->findChild<QLineEdit*>("outgoingTo");
+            auto *cc = dialog->findChild<QLineEdit*>("outgoingCc");
+            to->setFocus();
+            to->setText("recent@example.org, , more@example.org");
+            to->setCursorPosition(20);
+            to->insert("сокол");
+            auto *picker = to->findChild<QCompleter*>();
+            if (picker && picker->completionCount()==1) {
+                auto *popup = picker->popup();
+                popup->setCurrentIndex(picker->completionModel()->index(0,0));
+                QTest::keyClick(popup,Qt::Key_Return);
+                cc->setFocus();
+                cc->insert("example");
+                auto *copy = cc->findChild<QCompleter*>();
+                selected = to->text()=="recent@example.org, anna@example.org, more@example.org" &&
+                    copy && copy->completionCount()==1 && copy->currentCompletion()=="ivan@example.org";
+                if (copy) copy->popup()->hide();
+            }
+            dialog->reject();
+        });
+        Compose::open(nullptr,{"","","","self@example.org"},Compose::Forward,source,"",
+                      [](const QByteArray&){QFAIL("unexpected send");},book);
+        QVERIFY(selected);
     }
 
     void mailThreads() {

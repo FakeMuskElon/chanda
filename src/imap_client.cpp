@@ -102,8 +102,14 @@ void ImapClient::refresh(const QByteArray &folder, int requestedLimit) {
 void ImapClient::fetch(quint32 uid) {
     if (!ready() || !uid)
         return;
+    opened = 0;
     requested = uid;
     send(Phase::Message, "UID FETCH " + QByteArray::number(uid) + " (UID BODY.PEEK[])");
+}
+
+void ImapClient::markOpened(quint32 uid) {
+    if (phase == Phase::Message && uid == requested)
+        opened = uid;
 }
 
 void ImapClient::send(Phase next, const QByteArray &command) {
@@ -153,8 +159,8 @@ void ImapClient::line(const QByteArray &data) {
         if (phase == Phase::Headers)
             emit header(uid, literal, unread);
         else if (phase == Phase::Message && uid == requested) {
-            requested = 0;
             emit message(uid, literal);
+            requested = 0;
         }
         literal.clear();
         return;
@@ -191,7 +197,7 @@ void ImapClient::line(const QByteArray &data) {
         outgoing.clear();
         return;
     }
-    if (phase == Phase::Examine && upper.startsWith("* ") && upper.endsWith(" EXISTS"))
+    if (phase == Phase::Select && upper.startsWith("* ") && upper.endsWith(" EXISTS"))
         count = data.split(' ').value(1).toUInt();
     if ((phase == Phase::Headers || phase == Phase::Message) && upper.startsWith("* ") &&
         upper.contains(" FETCH ") && upper.endsWith('}')) {
@@ -217,6 +223,14 @@ void ImapClient::line(const QByteArray &data) {
         emit copyFinished(upper.split(' ').value(1) == "OK");
         return;
     }
+    if (phase == Phase::MarkRead) {
+        timeout.stop();
+        tag.clear();
+        phase = Phase::Ready;
+        emit readStatus(opened, upper.split(' ').value(1) == "OK");
+        emit finished();
+        return;
+    }
     if (phase != Phase::Status && upper.split(' ').value(1) != "OK")
         return fail(phase == Phase::Login ? "Не удалось войти. Проверьте логин, пароль и разрешение на вход по IMAP."
                                          : "Сервер отклонил запрос IMAP.");
@@ -226,14 +240,16 @@ void ImapClient::line(const QByteArray &data) {
         emit authenticated();
         send(Phase::Folders, "LIST \"\" \"*\"");
     } else if (phase == Phase::Status) {
-        send(Phase::Examine, "EXAMINE " + quote(QString::fromUtf8(mailbox)));
+        send(Phase::Select, "SELECT " + quote(QString::fromUtf8(mailbox)));
     } else if (phase == Phase::Folders) {
         mailbox = "INBOX";
         phase = Phase::Ready;
         refresh();
-    } else if (phase == Phase::Examine && count > 0) {
+    } else if (phase == Phase::Select && count > 0) {
         const auto range = QByteArray::number(count > quint32(limit) ? count - limit + 1 : 1) + ':' + QByteArray::number(count);
         send(Phase::Headers, "FETCH " + range + " (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM DATE SUBJECT TO CC REPLY-TO MESSAGE-ID)])");
+    } else if (phase == Phase::Message && opened) {
+        send(Phase::MarkRead, "UID STORE " + QByteArray::number(opened) + " +FLAGS.SILENT (\\Seen)");
     } else if (phase == Phase::Message && requested) {
         fail("Письмо недоступно. Переподключитесь к ящику.");
     } else {

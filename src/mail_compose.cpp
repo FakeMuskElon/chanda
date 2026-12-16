@@ -1,5 +1,12 @@
 #include "mail_compose.hpp"
 #include <QDateTime>
+#include <QCompleter>
+#include <QAbstractItemView>
+#include <QStringListModel>
+#include <QStyle>
+#include <QAction>
+#include <QToolTip>
+#include <QSet>
 #include <QDialog>
 #include <QFormLayout>
 #include <QFutureWatcher>
@@ -33,20 +40,127 @@ QByteArray encodedSubject(const QString &subject) {
 }
 }
 
-QStringList Compose::addresses(const QString &header) {
-    QStringList values;
+namespace {
+using Mailboxes = QList<QPair<QString,QString>>;
+Mailboxes parseAddresses(const QString &header) {
+    Mailboxes values;
     // Never use an address embedded in a display name as another recipient.
     static const QRegularExpression mailbox(R"rx((?:"(?:\\.|[^"\\])*"|[^",;])+)rx");
     for (const auto &match : mailbox.globalMatch(header)) {
         auto part = match.captured().trimmed();
+        QString name;
         const int angle = part.lastIndexOf('<');
-        if (angle >= 0 && part.endsWith('>'))
+        if (angle >= 0 && part.endsWith('>')) {
+            name = part.left(angle).simplified();
+            name.remove(QRegularExpression(R"(["<>\p{Cf}\p{Cc}])"));
+            if (name.contains('@')) name.clear();
             part = part.mid(angle + 1, part.size() - angle - 2).trimmed();
-        if (!part.isEmpty() && address.match(part).captured() == part &&
-            !values.contains(part, Qt::CaseInsensitive))
-            values.append(part);
+        }
+        if (!part.isEmpty() && part.size() <= 254 && address.match(part).captured() == part)
+            values.append({part,name.left(80)});
     }
     return values;
+}
+
+void recipientPicker(QLineEdit *field, QLineEdit *other, const Compose::Contacts &book, const QString &self) {
+    field->setPlaceholderText("Имя или адрес, через запятую");
+    auto *picker = new QCompleter(field);
+    picker->setWidget(field);
+    picker->setCaseSensitivity(Qt::CaseInsensitive);
+    picker->setFilterMode(Qt::MatchContains);
+    picker->setMaxVisibleItems(10);
+    auto *model = new QStringListModel(picker);
+    picker->setModel(model);
+    auto *browse = field->addAction(field->style()->standardIcon(QStyle::SP_ArrowDown),QLineEdit::TrailingPosition);
+    browse->setToolTip("Контакты из переписки");
+    const auto show = [=,&book](bool all) {
+        if (field->isReadOnly()) return;
+        const auto text = field->text();
+        const int cursor = field->cursorPosition();
+        const auto before = text.left(cursor);
+        int start = int(qMax(before.lastIndexOf(','),before.lastIndexOf(';'))) + 1;
+        while (start < cursor && text.at(start).isSpace()) ++start;
+        int end = cursor;
+        while (end < text.size() && text.at(end)!=',' && text.at(end)!=';') ++end;
+        const bool append = all && !Compose::addresses(text.mid(start,end-start)).isEmpty();
+        if (append) start = end = int(text.size());
+        const auto query = all ? QString() : text.mid(start,cursor-start).trimmed();
+        if (!all && query.isEmpty()) {
+            picker->popup()->hide();
+            return;
+        }
+        const auto excluded = Compose::addresses(text.left(start) + "," + text.mid(end) + "," + other->text() + "," + self);
+        const auto options = book.suggestions(excluded);
+        if (all && options.isEmpty()) {
+            QToolTip::showText(field->mapToGlobal(field->rect().bottomLeft()),"Нет других контактов из переписки",field);
+            return;
+        }
+        picker->setProperty("start",start);
+        picker->setProperty("end",end);
+        picker->setProperty("append",append);
+        model->setStringList(options);
+        picker->setCompletionPrefix(query);
+        picker->complete();
+    };
+    QObject::connect(field,&QLineEdit::textEdited,field,[show]{show(false);});
+    QObject::connect(browse,&QAction::triggered,field,[field,show] {
+        field->setFocus();
+        show(true);
+    });
+    QObject::connect(picker,qOverload<const QString &>(&QCompleter::activated),field,[=](const QString &row) {
+        const auto selected = Compose::addresses(row.section(' ',0,0));
+        if (selected.size()!=1 || field->isReadOnly()) return;
+        const int start = picker->property("start").toInt();
+        const int end = picker->property("end").toInt();
+        const auto text = field->text();
+        const QString prefix = picker->property("append").toBool() ? ", " : "";
+        field->setText(text.left(start) + prefix + selected.first() + text.mid(end));
+        field->setCursorPosition(start + prefix.size() + selected.first().size());
+    });
+}
+}
+
+QStringList Compose::addresses(const QString &header) {
+    QStringList values;
+    for (const auto &entry : parseAddresses(header))
+        if (!values.contains(entry.first, Qt::CaseInsensitive)) values.append(entry.first);
+    return values;
+}
+
+void Compose::Contacts::add(const MailMessage &letter) {
+    for (const auto &header : {letter.sender,letter.replyTo,letter.to,letter.cc}) {
+        for (const auto &[email,name] : parseAddresses(header)) {
+            const auto key = email.toLower();
+            if (names.contains(key)) {
+                if (names.value(key).isEmpty()) names[key] = name;
+            } else if (names.size()<5000) names.insert(key,name);
+        }
+    }
+}
+
+void Compose::Contacts::remember(const QStringList &recipients) {
+    for (auto it=recipients.crbegin(); it!=recipients.crend(); ++it) {
+        const auto key = it->toLower();
+        if (key.isEmpty() || address.match(key).captured()!=key) continue;
+        recent.removeAll(key);
+        recent.prepend(key);
+        if (recent.size()>100) recent.removeLast();
+    }
+}
+
+QStringList Compose::Contacts::suggestions(const QStringList &excluded) const {
+    QSet<QString> seen;
+    for (const auto &email : excluded) seen.insert(email.toLower());
+    QStringList rows;
+    auto append = [&](const QString &email) {
+        if (seen.contains(email)) return;
+        seen.insert(email);
+        const auto name = names.value(email);
+        rows.append(name.isEmpty() ? email : email + "   ·   " + name);
+    };
+    for (const auto &email : recent) append(email);
+    for (auto it=names.cbegin(); it!=names.cend(); ++it) append(it.key());
+    return rows;
 }
 
 QString OutgoingMail::prepare() {
@@ -129,7 +243,7 @@ QString Compose::submit(const MailAccount &account, const OutgoingMail &mail) {
 }
 
 void Compose::open(QWidget *parent, const MailAccount &account, Mode mode, const MailMessage &letter,
-                   const QString &answer, std::function<void(const QByteArray &)> sent) {
+                   const QString &answer, std::function<void(const QByteArray &)> sent, Contacts contacts) {
     class Editor : public QDialog {
     public:
         using QDialog::QDialog;
@@ -145,7 +259,10 @@ void Compose::open(QWidget *parent, const MailAccount &account, Mode mode, const
     auto *body = new QPlainTextEdit(&dialog);
     body->setObjectName("outgoingBody");
     to->setObjectName("outgoingTo");
-    to->setPlaceholderText("Адреса через запятую");
+    cc->setObjectName("outgoingCc");
+    contacts.add(letter);
+    recipientPicker(to,cc,contacts,account.from);
+    recipientPicker(cc,to,contacts,account.from);
     form->addRow("Кому",to);
     form->addRow("Копия",cc);
     form->addRow("Тема",subject);
