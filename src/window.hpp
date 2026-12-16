@@ -22,6 +22,8 @@ class PerformanceWidget;
 class MediaPage;
 class DownloadsTab;
 class TextEditor;
+class MailTab;
+struct MailMessage;
 #ifdef CHANDA_WEB_BROWSER
 class WebRuntime;
 #endif
@@ -40,6 +42,7 @@ public:
     bool openMedia(const QString &path, Browser *origin = nullptr);
     bool canPlayMedia(const QString &path) const;
     bool openPdf(const QString &path, Browser *origin = nullptr, int page = 0);
+    bool openMailFile(const QString &path);
 
 protected:
     void closeEvent(QCloseEvent *event) override;
@@ -49,11 +52,14 @@ private:
     Codex *addCodex(const QString &path, const QJsonObject &state = {}, CodexSource source = {});
     void connectChatLinks(Codex *chat);
     void addFarm(const QString &folder, const QJsonObject &state = {});
+    void openMail();
+    void openMailTask(const MailMessage &letter, const QString &prompt, MailTab *origin);
+    void saveMailTask(Codex *chat);
     TextEditor *addEditor(const QString &path, bool restoring, Browser *origin = nullptr);
     void updateFavorites();
     void closeTab(int index);
     void openSettings();
-    enum class Extension { Web, Player, Codex, Performance, Ssh, Farm };
+    enum class Extension { Web, Player, Codex, Performance, Ssh, Farm, Mail };
     static QString extensionId(Extension extension);
     bool extensionEnabled(Extension extension) const;
     bool extensionShown(Extension extension) const;
@@ -81,6 +87,7 @@ private:
     QToolButton *codexHistoryButton = nullptr;
     QToolButton *codexLimitsButton = nullptr;
     QToolButton *farmButton = nullptr;
+    QToolButton *mailButton = nullptr;
     Codex *historyClient = nullptr;
     AssistantDialog *assistant = nullptr;
     PerformanceWidget *performanceWidget = nullptr;

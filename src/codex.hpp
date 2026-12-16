@@ -36,6 +36,9 @@ public:
     ~Codex() override;
     static QString executable();
     void setSource(CodexSource source);
+    bool hasSource() const { return pendingSource.has_value(); }
+    void prepareDraft(const QString &prompt);
+    bool isMailTask() const { return mailTask; }
     QString folder() const { return directory; }
     QString threadId() const { return thread; }
     bool readingHistory() const { return reading; }
@@ -91,6 +94,7 @@ private:
     void finishHistory(const QString &message);
     void jumpToPin(const QJsonObject &pin);
     void saveContextNote(const QString &excerpt);
+    void showFolderContext(const QString &excerpt);
     void restoreMessages(const QJsonArray &turns);
     bool attachImages(const QMimeData &data);
     void addImage(QImage image);
@@ -149,7 +153,7 @@ private:
     QWidget *sourceBar = nullptr;
     QLabel *sourceCaption = nullptr;
     QToolButton *removeSource = nullptr;
-    bool sourceConversation = false;
+    bool sourceConversation = false, mailTask = false;
     std::unique_ptr<QTemporaryDir> imageFiles;
     QPlainTextEdit *compose = nullptr, *activity = nullptr;
     QLabel *status = nullptr;

@@ -1,5 +1,6 @@
 #include "codex.hpp"
 #include "project_context.hpp"
+#include "context_dialog.hpp"
 #include "appearance.hpp"
 #include "codex_links.hpp"
 #include "codex_limits.hpp"
@@ -363,7 +364,9 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
     access->setAccessibleName("Доступ");
     access->addItem("Рабочая папка", false);
     access->addItem("Полный доступ", true);
-    access->setCurrentIndex(1);
+    mailTask = saved["mailTask"].toBool();
+    sourceConversation = mailTask || saved["sourceConversation"].toBool();
+    access->setCurrentIndex(mailTask ? 0 : 1);
     connectButton = new QPushButton("Подключить", this);
     historyButton = new QPushButton("Чаты папки", this);
     renameButton = new QPushButton("Переименовать", this);
@@ -485,6 +488,7 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
                 }
                 if (!excerpt.trimmed().isEmpty()) {
                     menu->addSeparator();
+                    menu->addAction("Контекст папки…", this, [this, excerpt] { showFolderContext(excerpt); });
                     menu->addAction("Сохранить в контекст проекта…", this,
                                     [this, excerpt] { saveContextNote(excerpt); });
                     if (prefs().value("extensions/farm/enabled", false).toBool())
@@ -593,6 +597,9 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
     connect(removeSource, &QToolButton::clicked, this, &Codex::clearSource);
     sourceBar->hide();
     bodyLayout->addWidget(sourceBar);
+    const auto source = saved["pendingTextSource"].toObject();
+    if (!source.isEmpty())
+        setSource({text(source, "title"), text(source, "location"), text(source, "note"), text(source, "text"), {}});
     auto *prompt = new PromptEdit(body);
     prompt->attach = [this](const QMimeData &data) { return attachImages(data); };
     compose = prompt;
@@ -622,6 +629,21 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
     steerButton->setToolTip("Добавить к текущему запросу · Ctrl+Enter");
     stopButton = new QPushButton("Остановить", body);
     stopButton->setObjectName("codexStop");
+    if (mode == Mode::Chat) {
+        auto *context = new QToolButton(body);
+        context->setObjectName("codexContext");
+        context->setText("Контекст…");
+        actions->addWidget(context);
+        connect(context, &QToolButton::clicked, this, [this] {
+            QStringList lines;
+            for (const auto &entry : std::as_const(transcript)) {
+                const auto message = entry.toObject();
+                if (!message["generatedImage"].toBool())
+                    lines << text(message, "role") + "\n" + text(message, "text");
+            }
+            showFolderContext(lines.join("\n\n"));
+        });
+    }
     actions->addStretch();
     actions->addWidget(stopButton);
     actions->addWidget(steerButton);
@@ -802,7 +824,7 @@ QJsonObject Codex::state() const {
     auto history = transcript;
     if (!currentText.isEmpty())
         history.append(QJsonObject{{"role", "Кодекс"}, {"text", currentText}, {"itemId", currentItem}});
-    return {{"kind", "codex"}, {"folder", directory}, {"thread", thread}, {"name", threadName},
+    QJsonObject result{{"kind", "codex"}, {"folder", directory}, {"thread", thread}, {"name", threadName},
         {"draft", compose->toPlainText()}, {"draftImages", encodeImages(attachments)}, {"messages", history},
         {"queuedPrompts", queue},
         {"model", preferredModel}, {"effort", preferredEffort},
@@ -810,6 +832,14 @@ QJsonObject Codex::state() const {
         {"pinsVisible", pins && pins->isVisibleTo(panes)},
         {"localPins", pins ? pins->localState() : QJsonObject{}},
         {"treeWidth", panes->widget(0)->isHidden() ? treeWidth : panes->sizes().value(0, treeWidth)}};
+    if (mailTask)
+        result["mailTask"] = true;
+    if (sourceConversation)
+        result["sourceConversation"] = true;
+    if (pendingSource && pendingSource->image.isNull() && (mailTask || pendingSource->location.isEmpty()))
+        result["pendingTextSource"] = QJsonObject{{"title", pendingSource->title}, {"location", pendingSource->location},
+                                                 {"note", pendingSource->note}, {"text", pendingSource->text}};
+    return result;
 }
 
 bool Codex::eventFilter(QObject *watched, QEvent *event) {
@@ -1081,9 +1111,19 @@ void Codex::updateAttachments() {
     emit stateChanged();
 }
 
+void Codex::prepareDraft(const QString &prompt) {
+    if (!prompt.isEmpty() && compose->toPlainText() != prompt) {
+        if (compose->toPlainText().trimmed().isEmpty() ||
+            QMessageBox::question(this, "Задача по письму", "Заменить текущий черновик новым запросом?",
+                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes)
+            compose->setPlainText(prompt);
+    }
+    compose->setFocus();
+}
+
 void Codex::setSource(CodexSource source) {
     sourceConversation = true;
-    sourceCaption->setText(QString("%1 · отправится с первым сообщением").arg(source.title.left(180)));
+    sourceCaption->setText(QString("%1 · отправится со следующим сообщением").arg(source.title.left(180)));
     sourceCaption->setToolTip(source.note);
     pendingSource = std::move(source);
     sourceBar->show();
@@ -1114,8 +1154,9 @@ void Codex::showSource() {
 void Codex::clearSource() {
     pendingSource.reset();
     sourceBar->hide();
-    if (thread.isEmpty())
+    if (thread.isEmpty() && !mailTask)
         sourceConversation = false;
+    emit stateChanged();
 }
 
 bool Codex::canSubmit() const {
@@ -1645,8 +1686,18 @@ void Codex::finishHistory(const QString &message) {
         jumpToPin(std::exchange(pendingJump, QJsonObject{}));
 }
 
+void Codex::showFolderContext(const QString &excerpt) {
+    auto *dialog = new ContextDialog(directory, excerpt, !isWorking() && !pendingSource && queue.isEmpty(), this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    connect(dialog, &ContextDialog::attachRequested, this, [this](const QString &note) {
+        resumed = false;
+        setSource({"Заметка из контекста", {}, "Сохранённый текст для справки", note, {}});
+    });
+    dialog->open();
+}
+
 void Codex::saveContextNote(const QString &excerpt) {
-    const auto root = ProjectContext::root(directory);
+    const auto root = mailTask ? QDir(directory) : ProjectContext::root(directory);
     const auto folder = root.filePath("context");
     auto *dialog = new QInputDialog(this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
@@ -1826,7 +1877,7 @@ void Codex::showHistory(bool allFolders) {
 }
 
 bool Codex::loadConversation(const QString &id) {
-    if (mode != Mode::Chat || id.isEmpty() || !thread.isEmpty() || running ||
+    if (mode != Mode::Chat || id.isEmpty() || !thread.isEmpty() || running || mailTask || pendingSource ||
             !transcript.isEmpty() || !attachments.isEmpty() || !compose->toPlainText().isEmpty())
         return false;
     thread = id;

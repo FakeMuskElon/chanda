@@ -2,6 +2,10 @@
 #include "ai_farm.hpp"
 #include "ai_provider.hpp"
 #include "project_context.hpp"
+#include "context_dialog.hpp"
+#include "mail_tab.hpp"
+#include "mail_task.hpp"
+#include "imap_client.hpp"
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include "assistant.hpp"
@@ -253,7 +257,9 @@ int mockServer() {
                 result["nextCursor"] = "page-2";
         }
         if (method == "thread/start" || method == "thread/resume") {
-            if (params["sandbox"] != "danger-full-access" || params["approvalPolicy"] != "never")
+            const bool mail = qEnvironmentVariableIsSet("CHANDA_TEST_MAIL");
+            if (params["sandbox"] != (mail ? "workspace-write" : "danger-full-access") ||
+                params["approvalPolicy"] != (mail ? "on-request" : "never"))
                 return 3;
             if (assistant && (!params["developerInstructions"].toString().contains("чанда") ||
                              (method == "thread/resume" && params["threadId"] != "assistant-thread")))
@@ -272,6 +278,9 @@ int mockServer() {
                 return 10;
             result["turn"] = QJsonObject{{"id", "fixture-turn"}};
         } else if (method == "turn/start" && !sourceCapture.isEmpty()) {
+            if (qEnvironmentVariableIsSet("CHANDA_TEST_MAIL") &&
+                (params["sandboxPolicy"].toObject()["type"] != "workspaceWrite" || params["approvalPolicy"] != "on-request"))
+                return 17;
             const auto content = params["input"].toArray();
             bool loadedImage = false;
             for (const auto item : content) {
@@ -1507,6 +1516,191 @@ private slots:
         AiFarm reopened(root.path(), farm.state());
         QCOMPARE(reopened.state(), farm.state());
         QVERIFY(!QJsonDocument(farm.state()).toJson().contains("local-fixture"));
+    }
+
+    void folderContext() {
+        QTemporaryDir a, b;
+        const QJsonArray history{QJsonObject{{"role", "Вы"}, {"text", "Проверка заметки"}}};
+        Codex chat(a.path(), {{"messages", history}});
+        chat.show();
+        chat.findChild<QToolButton *>("codexContext")->click();
+        auto *dialog = chat.findChild<ContextDialog *>();
+        QVERIFY(dialog);
+        auto *edit = dialog->findChild<QPlainTextEdit *>("contextText");
+        QVERIFY(edit->toPlainText().contains("Проверка заметки"));
+        edit->setPlainText("Выбранный текст");
+        dialog->findChild<QPushButton *>("contextSave")->click();
+        QCOMPARE(dialog->findChild<QListWidget *>("contextNotes")->count(), 1);
+        QVERIFY(!QDir(a.path()).exists("context"));
+        dialog->findChild<QPushButton *>("contextCopy")->click();
+        QCOMPARE(QApplication::clipboard()->text(), "Выбранный текст");
+        dialog->findChild<QPushButton *>("contextAttach")->click();
+        QCOMPARE(chat.state()["pendingTextSource"].toObject()["text"].toString(), "Выбранный текст");
+        QVERIFY(chat.threadId().isEmpty());
+        ContextDialog second(b.path(), {}, true, nullptr);
+        QCOMPARE(second.findChild<QListWidget *>("contextNotes")->count(), 0);
+        ContextDialog again(a.path(), {}, true, nullptr);
+        again.findChild<QListWidget *>("contextNotes")->setCurrentRow(0);
+        QCOMPARE(again.findChild<QPlainTextEdit *>("contextText")->toPlainText(), "Выбранный текст");
+        QTemporaryDir shared;
+        auto *local = again.findChild<QCheckBox *>("contextLocal");
+        QVERIFY(local && local->isChecked());
+        local->click();
+        QVERIFY(!again.findChild<QPushButton *>("contextSave")->isEnabled());
+        QVERIFY(!QDir(shared.path()).exists("context"));
+        again.selectStorage(shared.path());
+        QCOMPARE(again.findChild<QListWidget *>("contextNotes")->count(), 0);
+        again.findChild<QPlainTextEdit *>("contextText")->setPlainText("Общая заметка");
+        again.findChild<QPushButton *>("contextSave")->click();
+        QCOMPARE(QDir(shared.filePath("context")).entryList({"*.md"}, QDir::Files).size(), 1);
+        ContextDialog synced(a.path(), {}, true, nullptr);
+        synced.findChild<QListWidget *>("contextNotes")->setCurrentRow(0);
+        QCOMPARE(synced.findChild<QPlainTextEdit *>("contextText")->toPlainText(), "Общая заметка");
+        auto *localMode = synced.findChild<QCheckBox *>("contextLocal");
+        QVERIFY(!localMode->isChecked());
+        localMode->click();
+        synced.findChild<QListWidget *>("contextNotes")->setCurrentRow(0);
+        QCOMPARE(synced.findChild<QPlainTextEdit *>("contextText")->toPlainText(), "Выбранный текст");
+        localMode->click();
+        synced.findChild<QListWidget *>("contextNotes")->setCurrentRow(0);
+        QCOMPARE(synced.findChild<QPlainTextEdit *>("contextText")->toPlainText(), "Общая заметка");
+    }
+
+    void mailDecoding() {
+        const auto mixed = QByteArray("From: =?windows-1251?Q?=C8=E2=E0=ED?= <ivan@example.test>\r\n"
+            "Subject: =?UTF-8?B?0KLQtdC80LA=?=\r\n =?UTF-8?Q?_1?=\r\n"
+            "Content-Type: multipart/mixed; boundary=\"part\"\r\n\r\n"
+            "--part\r\nContent-Type: text/plain\r\nContent-Disposition: attachment\r\n\r\nsecret\r\n"
+            "--part\r\nContent-Type: multipart/alternative; boundary=alt\r\n\r\n"
+            "--alt\r\nContent-Type: text/html\r\n\r\n<b>html</b>\r\n"
+            "--alt\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n"
+            "\r\nHello=20=\r\nmail=21\r\n--alt--\r\n--part--\r\n");
+        const auto letter = MailMessage::parse(mixed);
+        QCOMPARE(letter.sender, "Иван <ivan@example.test>");
+        QCOMPARE(letter.subject, "Тема 1");
+        QCOMPARE(letter.body, "Hello mail!");
+        QCOMPARE(letter.id(), MailMessage::fromJson(letter.json()).id());
+        QCOMPARE(MailMessage::parse("Content-Type: text/html\n\n<p>Hi <b>Qt</b></p>").body, "Hi Qt");
+        QCOMPARE(MailMessage::parse("Content-Transfer-Encoding: base64\n\nSGVsbG8=").body, "Hello");
+        QVERIFY(MailMessage::parse("Content-Type: application/octet-stream\n\nabc").body.isEmpty());
+        ImapClient client(nullptr);
+        QSignalSpy failure(&client, &ImapClient::error);
+        client.open("example.test", 993, "user\r\nother", "x");
+        QCOMPARE(failure.size(), 1);
+        QVERIFY(!client.ready());
+    }
+
+    void mailLoginForm() {
+        MailTab mail(nullptr);
+        auto *connectButton = mail.findChild<QPushButton *>("mailConnect");
+        QVERIFY(connectButton);
+        bool valid = false;
+        QTimer::singleShot(0, &mail, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog)
+                return;
+            auto *port = dialog->findChild<QSpinBox *>("imapPort");
+            auto *password = dialog->findChild<QLineEdit *>("imapPassword");
+            auto *login = dialog->findChild<QLineEdit *>("imapLogin");
+            auto *host = dialog->findChild<QLineEdit *>("imapHost");
+            valid = port && port->value() == 993 && login && host && !host->isReadOnly() &&
+                password && password->echoMode() == QLineEdit::Password && password->text().isEmpty();
+            dialog->reject();
+        });
+        connectButton->click();
+        QVERIFY(valid);
+    }
+
+    void mailWorkflow() {
+        QTemporaryDir local;
+        const auto path = local.filePath("letter.eml");
+        const auto capture = local.filePath("request.json");
+        const auto bytes = "From: boss@example.test\r\nSubject: Test\r\n\r\nPrivate letter " + local.path().toUtf8();
+        QVERIFY(put(path, bytes));
+        auto dir = MailTask::folder(MailMessage::parse(bytes));
+        QVERIFY(!dir.exists());
+        QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++");
+        const auto previous = prefs.value("tabs");
+        const auto oldMail = prefs.value("extensions/mail/enabled");
+        const auto oldCodex = prefs.value("extensions/codex/enabled");
+        prefs.remove("tabs");
+        prefs.setValue("extensions/mail/enabled", true);
+        prefs.setValue("extensions/codex/enabled", true);
+        qputenv("LISTVA_CODEX_EXE", QApplication::applicationFilePath().toUtf8());
+        qputenv("CHANDA_TEST_CONTEXT_CAPTURE", capture.toUtf8());
+        qputenv("CHANDA_TEST_MAIL", "1");
+        const auto cleanup = qScopeGuard([&] {
+            qunsetenv("LISTVA_CODEX_EXE");
+            qunsetenv("CHANDA_TEST_CONTEXT_CAPTURE");
+            qunsetenv("CHANDA_TEST_MAIL");
+            prefs.setValue("tabs", previous);
+            prefs.setValue("extensions/mail/enabled", oldMail);
+            prefs.setValue("extensions/codex/enabled", oldCodex);
+            dir.removeRecursively();
+        });
+        {
+            Window window(local.path());
+            window.show();
+            auto *quick = window.findChild<QToolButton *>("quickMail");
+            QVERIFY(quick && quick->isVisible());
+            quick->click();
+            auto *mail = window.findChild<MailTab *>();
+            QVERIFY(mail && window.openMailFile(path));
+            QCOMPARE(window.findChildren<MailTab *>().size(), 1);
+            QCOMPARE(mail->findChild<QPlainTextEdit *>("mailPreview")->toPlainText(), "Private letter " + local.path());
+            QVERIFY(!dir.exists());
+            mail->findChild<QPushButton *>("mailSummary")->click();
+            auto *tabs = window.findChild<QTabWidget *>("mainTabs");
+            auto *chat = qobject_cast<Codex *>(tabs->currentWidget());
+            QVERIFY(chat && chat->isMailTask());
+            QVERIFY(chat->state()["draft"].toString().contains("выжимку"));
+            QVERIFY(dir.exists("letter.json"));
+            QVERIFY(!QFileInfo::exists(capture));
+            window.close();
+            QVERIFY(!prefs.value("tabs").toByteArray().contains("Private letter"));
+        }
+        {
+            Window window({});
+            window.show();
+            auto *tabs = window.findChild<QTabWidget *>("mainTabs");
+            auto *chat = qobject_cast<Codex *>(tabs->currentWidget());
+            QVERIFY(chat && chat->isMailTask());
+            QCOMPARE(chat->state()["pendingTextSource"].toObject()["text"].toString(), "Private letter " + local.path());
+            submitSource(chat, capture);
+            const auto sent = QJsonDocument::fromJson(get(capture)).object();
+            QVERIFY(sent["rules"].toBool());
+            QVERIFY(sent["input"].toArray().first().toObject()["text"].toString().contains("Private letter"));
+            QCOMPARE(chat->threadId(), "fixture-thread");
+            tabs->tabCloseRequested(tabs->currentIndex());
+            QString error;
+            const auto stored = MailTask::state(dir, error);
+            QCOMPARE(stored["thread"].toString(), "fixture-thread");
+            QVERIFY(!stored.contains("pendingTextSource"));
+            QVERIFY(stored["messages"].toArray().size() >= 2);
+            window.close();
+        }
+        {
+            Window window({});
+            window.show();
+            window.findChild<QToolButton *>("quickMail")->click();
+            auto *mail = window.findChild<MailTab *>();
+            QVERIFY(mail);
+            mail->findChild<QComboBox *>("mailSection")->setCurrentIndex(2);
+            auto *list = mail->findChild<QListWidget *>("mailList");
+            for (int i = 0; i < list->count(); ++i)
+                if (QDir(list->item(i)->data(Qt::UserRole + 1).toString()) == dir)
+                    list->setCurrentRow(i);
+            auto *recap = mail->findChild<QPushButton *>("mailRecap");
+            QVERIFY(recap->isEnabled());
+            recap->click();
+            auto *tabs = window.findChild<QTabWidget *>("mainTabs");
+            auto *chat = qobject_cast<Codex *>(tabs->currentWidget());
+            QVERIFY(chat && chat->isMailTask());
+            QCOMPARE(chat->threadId(), "fixture-thread");
+            QVERIFY(chat->state()["draft"].toString().contains("Напомни"));
+            QVERIFY(!chat->state().contains("pendingTextSource"));
+            window.close();
+        }
     }
 
     void exportProjectContext() {
