@@ -70,6 +70,9 @@ target_compile_features(listva_core PUBLIC cxx_std_20)
 target_link_libraries(listva_core PUBLIC Qt6::Widgets Qt6::Concurrent PRIVATE Qt6::Svg Qt6::Network miniz)
 # The Codex product mark comes from the official OpenAI app's webview bundle.
 qt_add_resources(listva_core "codex_assets" PREFIX "/" FILES assets/codex.png)
+qt_add_resources(listva_core "aminka_assets" PREFIX "/aminka" BASE assets/aminka FILES
+    assets/aminka/ink.svg assets/aminka/eye.svg assets/aminka/folder.svg assets/aminka/file.svg
+    assets/aminka/close.svg assets/aminka/chevron.svg)
 qt_add_executable(Chanda WIN32 MACOSX_BUNDLE src/main.cpp)
 target_link_libraries(Chanda PRIVATE listva_core)
 target_compile_definitions(Chanda PRIVATE CHANDA_VERSION="${PROJECT_VERSION}")

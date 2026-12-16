@@ -1163,7 +1163,7 @@ private slots:
         QVERIFY(dialog && dialog->isVisible());
         auto *selector = dialog->findChild<QComboBox *>("appearanceTheme");
         QVERIFY(selector);
-        QCOMPARE(selector->count(), 4);
+        QCOMPARE(selector->count(), 5);
         QCOMPARE(selector->currentData().toString(), "light");
         selector->setCurrentIndex(selector->findData("norton"));
         QCOMPARE(qApp->palette().color(QPalette::Base), QColor("#091c6a"));
@@ -1183,15 +1183,31 @@ private slots:
         QVERIFY(!editor->modified());
         prefs.sync();
         QCOMPARE(prefs.value("theme").toString(), "matrix");
+
+        const auto plainFile = view->model()->index(0, 0).data(Qt::DecorationRole).value<QIcon>().pixmap(20).toImage();
+        selector->setCurrentIndex(selector->findData("aminka"));
+        QCOMPARE(selector->currentText(), "Aminka");
+        QCOMPARE(qApp->palette().color(QPalette::Base), QColor("#2c1e42"));
+        QCOMPARE(qApp->palette().color(QPalette::Highlight), QColor("#7045a1"));
+        QCOMPARE(keyword(source), QColor("#e6b2ff"));
+        QCOMPARE(keyword(preview), keyword(source));
+        QVERIFY(!editor->modified());
+        const auto themedFile = view->model()->index(0, 0).data(Qt::DecorationRole).value<QIcon>().pixmap(20).toImage();
+        QVERIFY(!themedFile.isNull() && themedFile != plainFile);
+        QVERIFY(!QIcon(":/aminka/ink.svg").pixmap(160).isNull());
+        prefs.sync();
+        QCOMPARE(prefs.value("theme").toString(), "aminka");
         dialog->close();
         window.close();
 
         Window reopened(tmp.path());
-        QCOMPARE(qApp->palette().color(QPalette::Window), QColor("#030b07"));
+        QCOMPARE(qApp->palette().color(QPalette::Window), QColor("#20152f"));
         reopened.findChild<QToolButton *>("settingsButton")->click();
         auto *restored = reopened.findChild<QComboBox *>("appearanceTheme");
         QVERIFY(restored);
-        QCOMPARE(restored->currentData().toString(), "matrix");
+        QCOMPARE(restored->currentData().toString(), "aminka");
+        restored->setCurrentIndex(restored->findData("matrix"));
+        QCOMPARE(qApp->palette().color(QPalette::Window), QColor("#030b07"));
     }
     void performanceWidget() {
         QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Listva", "Listva C++");
@@ -1307,7 +1323,7 @@ private slots:
         window.findChild<QToolButton *>("settingsButton")->click();
         auto *dialog = window.findChild<QDialog *>("appSettings");
         auto *selector = dialog->findChild<QComboBox *>("appearanceTheme");
-        for (const auto *theme : {"dark", "norton", "matrix"}) {
+        for (const auto *theme : {"dark", "norton", "matrix", "aminka"}) {
             selector->setCurrentIndex(selector->findData(theme));
             const auto colored = preview->icon().pixmap(18).toImage();
             QVERIFY(colored != light);
@@ -1764,8 +1780,8 @@ private slots:
         QTest::keyClick(input, Qt::Key_Return);
         QTRY_COMPARE(chat.currentStatus(), "Codex думает");
         QVERIFY(indicator->isVisible() && timer->isActive());
-        for (const auto *id : {"light", "dark", "norton", "matrix"}) {
-            Appearance::apply(Appearance::theme(id));
+        for (const auto &theme : Appearance::themes()) {
+            Appearance::apply(theme);
             QCoreApplication::processEvents();
             const auto first = indicator->grab().toImage();
             QTRY_VERIFY_WITH_TIMEOUT(indicator->grab().toImage() != first, 2500);

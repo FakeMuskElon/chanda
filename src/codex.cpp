@@ -246,6 +246,19 @@ protected:
             painter.drawRect(QRectF(0.5, 3.5, 31, 9));
             const int head = 2 + 5 * qAbs(int(frame % 10) - 5);
             painter.fillRect(QRect(head, 5, 3, 6), accent);
+        } else if (theme == "aminka") {
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(palette().color(QPalette::Text));
+            painter.drawEllipse(QRectF(3, 1, 26, 14));
+            const int x = 10 + 3 * qAbs(int(frame % 8) - 4);
+            painter.setBrush(QColor("#9769ce"));
+            painter.drawEllipse(QPointF(x, 8), 6, 6);
+            painter.setBrush(QColor("#32162e"));
+            painter.drawEllipse(QPointF(x, 8), 4, 4);
+            painter.setPen(QPen(palette().color(QPalette::Text), 1.4, Qt::SolidLine, Qt::RoundCap));
+            painter.drawLine(x + 2, 4, x + 2, 8);
+            painter.drawLine(x, 6, x + 4, 6);
         } else if (theme == "matrix") {
             constexpr QLatin1StringView bits("101100010011");
             painter.setPen(QPen(accent, 1.5));
