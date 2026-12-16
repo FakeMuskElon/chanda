@@ -4,6 +4,7 @@
 #include "project_context.hpp"
 #include "context_dialog.hpp"
 #include "mail_tab.hpp"
+#include "mail_calendar.hpp"
 #include "mail_credentials.hpp"
 #include "mail_task.hpp"
 #include "imap_client.hpp"
@@ -1808,6 +1809,49 @@ private slots:
         });
         Compose::open(nullptr,{},Compose::Forward,read,"",[](const QByteArray&){QFAIL("unexpected send");});
         QVERIFY(checked);
+    }
+
+    void mailCalendar() {
+        MailMessage letter;
+        letter.subject="Re: Fwd: Обсуждение отчёта";
+        letter.sender="Коллега <team@example.org>";
+        letter.to="me@example.org";
+        letter.cc="team@example.org, person@example.org";
+        letter.body="Завтра с 14:30 до 15:15\nМесто: Зал 2\nОт: boss@example.org\n19.01.2027 в 10:00";
+        letter.date="Wed, 16 Dec 2026 12:00:00 +0300";
+        auto now=QDateTime(QDate(2026,12,23),QTime(8,30));
+        auto m=Calendar::suggest(letter,"me@example.org",now);
+        QCOMPARE(m.subject,"Обсуждение отчёта");
+        QVERIFY(m.foundDate && m.foundTime);
+        QCOMPARE(m.start.date(),QDateTime::fromString(letter.date,Qt::RFC2822Date).toLocalTime().date().addDays(1));
+        QCOMPARE(m.start.time(),QTime(14,30));
+        QCOMPARE(m.minutes,45);
+        QCOMPARE(m.place,"Зал 2");
+        QCOMPARE(m.attendees,"team@example.org, person@example.org");
+        m.notes="Текст, заметка;\nATTENDEE:mailto:fake@example.org";
+        auto local=m.ics("fixture","me@example.org",false);
+        QVERIFY(!local.contains("\r\nATTENDEE"));
+        QVERIFY(!local.contains("boss@example.org"));
+        QVERIFY(local.contains("SUMMARY:Обсуждение отчёта\r\n"));
+        auto invited=m.ics("fixture","me@example.org",true);
+        QCOMPARE(invited.count("\r\nATTENDEE;"),2);
+        QVERIFY(invited.contains("ORGANIZER:mailto:me@example.org"));
+        for (const auto &line : invited.split('\n')) {
+            QVERIFY(line.trimmed().isValidUtf8());
+            QVERIFY(line.size()<=76);
+        }
+        letter.body="24 декабря 2026 в 11:00 мск, на 30 минут";
+        m=Calendar::suggest(letter,"me@example.org",now);
+        QCOMPARE(m.start.toUTC().toString(Qt::ISODate),"2026-12-24T08:00:00Z");
+        QCOMPARE(m.minutes,30);
+        letter.body="В пятницу в 17 часов";
+        m=Calendar::suggest(letter,"me@example.org",now);
+        QCOMPARE(m.start.date().dayOfWeek(),5);
+        QCOMPARE(m.start.time(),QTime(17,0));
+        letter.body="Дата 31.12.2026";
+        m=Calendar::suggest(letter,"me@example.org",now);
+        QCOMPARE(m.start.date(),QDate(2026,12,31));
+        QVERIFY(!m.foundTime);
     }
 
     void mailComposeFocus() {

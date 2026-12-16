@@ -1,4 +1,5 @@
 #include "mail_tab.hpp"
+#include "mail_calendar.hpp"
 #include "mail_credentials.hpp"
 #include "codex_source.hpp"
 #include "imap_client.hpp"
@@ -109,6 +110,14 @@ MailTab::MailTab(QWidget *parent) : QWidget(parent), imap(new ImapClient(this)) 
     auto *load = new QPushButton("Открыть .eml…", this);
     auto *write = new QPushButton("Написать",this);
     toolbar->addWidget(write);
+    auto *calendar = new QPushButton("Календарь",this);
+    toolbar->addWidget(calendar);
+    const auto schedule = [this](MailMessage letter) {
+        if (!connected) account();
+        if (!connected) return;
+        Calendar::open(this,imapHost,accountData,letter);
+    };
+    connect(calendar,&QPushButton::clicked,this,[schedule]{ schedule({}); });
     connect(write,&QPushButton::clicked,this,[this]{ compose(Compose::New,{}); });
     toolbar->addWidget(connectButton);
     forgetButton = new QPushButton("Забыть пароль",this);
@@ -185,6 +194,11 @@ MailTab::MailTab(QWidget *parent) : QWidget(parent), imap(new ImapClient(this)) 
         responseButtons << button;
         connect(button,&QPushButton::clicked,this,[this,mode]{ compose(mode,current); });
     }
+    auto *meeting = new QPushButton("Встреча",right);
+    meeting->setToolTip("Назначить встречу по письму в Kerio");
+    commands->addWidget(meeting);
+    responseButtons << meeting;
+    connect(meeting,&QPushButton::clicked,this,[this,schedule]{ schedule(current); });
     reader->addLayout(commands);
     members = new QComboBox(right);
     members->setObjectName("mailMembers");

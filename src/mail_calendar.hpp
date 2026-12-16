@@ -1,0 +1,16 @@
+#pragma once
+#include "mail_compose.hpp"
+#include <QDateTime>
+#include <QUrl>
+
+namespace Calendar {
+struct Meeting {
+    QString subject, place, notes, attendees;
+    QDateTime start;
+    int minutes = 60;
+    bool foundDate = false, foundTime = false;
+    QByteArray ics(const QString &uid, const QString &organizer, bool invite) const;
+};
+Meeting suggest(const MailMessage &letter, const QString &self, QDateTime now);
+void open(QWidget *parent, QString host, MailAccount account, const MailMessage &letter);
+}
