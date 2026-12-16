@@ -69,10 +69,32 @@ const QStringList defaultToolbar{"Новый файл", "Новая папка",
                                  "Фильтры", "Просмотр", "Свойства", "Командная строка", "Кодекс"};
 const QStringList allToolbar = defaultToolbar + QStringList{"Переименовать", "Удалить", "Копировать путь"};
 constexpr int pathRole = Qt::UserRole;
+constexpr int folderRole = Qt::UserRole + 1;
 
 QString tabLabel(QString title) {
     return title.replace("&", "&&");
 }
+
+// Only use the free space in the sidebar. Controls always have priority.
+class ThemeArtwork final : public QWidget {
+public:
+    explicit ThemeArtwork(QWidget *parent) : QWidget(parent) {
+        setObjectName("themeArtwork");
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        const auto &theme = Appearance::themeForBackground(palette().color(QPalette::Base));
+        if (QLatin1StringView(theme.id) != "aminka" || height() < 54)
+            return;
+        const int size = std::min({width(), height() - 6, 224});
+        QPainter painter(this);
+        static const QIcon ink(":/aminka/ink.svg");
+        ink.paint(&painter, (width() - size) / 2, (height() - size) / 2, size, size);
+    }
+};
 
 class NavigationRail final : public QWidget {
 public:
@@ -102,7 +124,9 @@ protected:
 };
 
 void addLocation(QListWidget *list, const QString &name, const QString &path, QStyle::StandardPixmap icon) {
-    auto *item = new QListWidgetItem(list->style()->standardIcon(icon), name, list);
+    const bool folder = icon == QStyle::SP_DirIcon;
+    auto *item = new QListWidgetItem(folder ? Appearance::entryIcon(true) : list->style()->standardIcon(icon), name, list);
+    item->setData(folderRole, folder);
     item->setData(pathRole, path);
     item->setToolTip(QDir::toNativeSeparators(path));
 }
@@ -173,7 +197,7 @@ Window::Window(const QString &initial)
     stack->setSpacing(6);
     auto *brand = new QHBoxLayout;
     auto *logo = new QLabel(side);
-    logo->setPixmap(windowIcon().pixmap(26, 26));
+    logo->setObjectName("brandLogo");
     auto *name = new QLabel("чанда", side);
     name->setObjectName("brand");
     brand->addWidget(logo);
@@ -194,7 +218,7 @@ Window::Window(const QString &initial)
     auto *quickSection = sidebarSection(sections, settings, "Quick", "Быстрый доступ");
     auto *favoritesSection = sidebarSection(sections, settings, "Favorites", "Избранное");
     auto *extensions = sidebarSection(sections, settings, "Extensions", "Расширения");
-    sections->addStretch(1);
+    sections->addWidget(new ThemeArtwork(sectionPanel), 1);
 
     auto *places = new QListWidget(side);
     auto *drives = new QListWidget(side);
@@ -515,13 +539,16 @@ void Window::openSettings() {
     pages->setObjectName("settingsTabs");
     box->addWidget(pages);
     auto *appearance = new QWidget(pages);
-    auto *form = new QFormLayout(appearance);
+    auto *appearanceLayout = new QVBoxLayout(appearance);
+    auto *form = new QFormLayout;
+    appearanceLayout->addLayout(form);
     auto *choice = new QComboBox(appearance);
     choice->setObjectName("appearanceTheme");
     for (const auto &theme : Appearance::themes())
         choice->addItem(theme.name, QString::fromLatin1(theme.id));
     choice->setCurrentIndex(choice->findData(themeId));
     form->addRow("Тема оформления", choice);
+    appearanceLayout->addWidget(new ThemeArtwork(appearance), 1);
     pages->addTab(appearance, "Оформление");
 
     auto *extensionPage = new QWidget(pages);
@@ -993,6 +1020,15 @@ bool Window::ensureCodex() {
 void Window::applyTheme() {
     Appearance::apply(Appearance::theme(themeId));
     auto *navigation = layout->widget(0);
+    const bool aminka = themeId == "aminka";
+    const auto logo = aminka ? QIcon(":/aminka/eye.svg") : windowIcon();
+    navigation->findChild<QLabel *>("brandLogo")->setPixmap(logo.pixmap(26, 26));
+    const auto folder = Appearance::entryIcon(true);
+    for (auto *list : navigation->findChildren<QListWidget *>())
+        for (int i = 0; i < list->count(); ++i)
+            if (list->item(i)->data(folderRole).toBool())
+                list->item(i)->setIcon(folder);
+    tabs->tabBar()->setDrawBase(!aminka);
     navigation->setProperty("matrixRain", themeId == "matrix");
     navigation->update();
     navigationToggle->setIcon(Appearance::icon(Appearance::Icon::Sidebar));

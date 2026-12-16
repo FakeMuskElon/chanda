@@ -153,8 +153,14 @@ QIcon icon(Icon shape) {
     return result;
 }
 
-const std::array<Theme, 4> &themes() {
-    static const std::array<Theme, 4> choices{{
+QIcon entryIcon(bool folder) {
+    if (QLatin1StringView(themeForBackground(qApp->palette().color(QPalette::Base)).id) == "aminka")
+        return QIcon(folder ? ":/aminka/folder.svg" : ":/aminka/file.svg");
+    return qApp->style()->standardIcon(folder ? QStyle::SP_DirIcon : QStyle::SP_FileIcon);
+}
+
+const ThemeList &themes() {
+    static const ThemeList choices{{
         {"light", "Светлая", "#f4f6f1", "#ffffff", "#f5f8f3", "#d4ddd4",
             "#26362d", "#51695c", "#2b6b4d", "#cfe8d8", "#26362d", false,
             {"#6840a0", "#2b6b4d", "#a04a23", "#576c61", "#005994", "#445964"}},
@@ -166,7 +172,10 @@ const std::array<Theme, 4> &themes() {
             {"#81f1ff", "#ffed9b", "#ffc3e5", "#a0b7e5", "#a9f6c6", "#cedcff"}},
         {"matrix", "Матрица", "#030b07", "#06100a", "#0a1a10", "#285634",
             "#a4f3af", "#7da88b", "#5dff88", "#145227", "#e0ffe6", true,
-            {"#5dff88", "#c4f99a", "#e1ffbb", "#7da88b", "#76e8be", "#8eba98"}}
+            {"#5dff88", "#c4f99a", "#e1ffbb", "#7da88b", "#76e8be", "#8eba98"}},
+        {"aminka", "Aminka", "#20152f", "#2c1e42", "#32234b", "#594072",
+            "#fff1e8", "#c5afd9", "#d4b0ff", "#7045a1", "#fff7ef", false,
+            {"#e6b2ff", "#ffcbba", "#ff92ba", "#baa5d1", "#b6c8ff", "#e7d4ff"}}
     }};
     return choices;
 }
@@ -294,6 +303,53 @@ void apply(const Theme &colors) {
             }
             QHeaderView::section { color: #73e990; }
             QLabel#brand { color: #8aff9f; }
+        )";
+    } else if (id == "aminka") {
+        palette.setColor(QPalette::LinkVisited, QColor("#f6a0c5"));
+        palette.setColor(QPalette::BrightText, QColor("#ff9abc"));
+        palette.setColor(QPalette::Light, QColor("#786098"));
+        palette.setColor(QPalette::Midlight, QColor("#604782"));
+        palette.setColor(QPalette::Mid, QColor(colors.border));
+        palette.setColor(QPalette::Dark, QColor("#1b1129"));
+        palette.setColor(QPalette::Shadow, QColor("#110b20"));
+        css += R"(
+            QLabel#brand, QLabel#previewTitle { color: #ffe4d7; }
+            QLabel#sidebarHeading { color: #f3acca; }
+            QLabel#listingStatus { color: #cfb8e3; }
+            QToolButton, QPushButton, QLineEdit, QComboBox, QTabBar::tab { border-radius: 8px; }
+            QToolButton:hover, QPushButton:hover, QListWidget::item:hover, QTabBar::tab:!selected:hover {
+                background: #483068; border-color: #b48bdf;
+            }
+            QToolButton:pressed, QPushButton:pressed, QToolButton#navigationToggle:checked {
+                background: #583380; border-color: #cb99fa;
+            }
+            QToolButton#sectionQuick, QToolButton#sectionFavorites, QToolButton#sectionExtensions {
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #503373, stop:1 #36234f);
+                color: #ffe6e2; border-color: #664587; font-weight: 600;
+            }
+            QToolButton#sectionQuick:hover, QToolButton#sectionFavorites:hover, QToolButton#sectionExtensions:hover {
+                border-color: #e5b3ff;
+            }
+            QTabBar::tab:selected {
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #68409b, stop:1 #823e79);
+                border-color: #d29ae7; color: #fff3e8;
+            }
+            QTabBar::close-button { image: url(:/aminka/close.svg); border-radius: 7px; margin-right: 4px; }
+            QTabBar::tab { margin-left: 2px; padding-right: 16px; }
+            QWidget#textEditor QToolBar { icon-size: 18px; }
+            QComboBox::drop-down { border: none; width: 22px; }
+            QComboBox::down-arrow { image: url(:/aminka/chevron.svg); width: 14px; height: 14px; }
+            QTabBar::close-button:hover { background: #a53162; }
+            QHeaderView::section { color: #f0d7ff; background: #402960; border-color: #634888; }
+            QTableView#fileList::item:hover:!selected, QTreeView::item:hover:!selected { background: #483168; }
+            QTableView#fileList::item:selected { background: palette(highlight); color: palette(highlighted-text); }
+            QSplitter::handle { background: transparent; }
+            QScrollBar:vertical { width: 10px; background: #271a39; }
+            QScrollBar:horizontal { height: 10px; background: #271a39; }
+            QScrollBar::handle { background: #795799; border-radius: 5px; min-height: 22px; min-width: 22px; }
+            QScrollBar::handle:hover { background: #b689df; }
+            QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
+            QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
         )";
     }
 
