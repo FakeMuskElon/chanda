@@ -44,6 +44,7 @@
 #include <QStackedWidget>
 #include <QStandardPaths>
 #include <QSysInfo>
+#include <QShortcut>
 #include <QTextBlock>
 #include <QTextDocumentFragment>
 #include <QTextBrowser>
@@ -461,6 +462,16 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
         connect(chat, &QTextBrowser::customContextMenuRequested, this, [this, pinsButton](const QPoint &point) {
             const QPoint scroll(chat->horizontalScrollBar()->value(), chat->verticalScrollBar()->value());
             std::unique_ptr<QMenu> menu(chat->createStandardContextMenu(point + scroll));
+            const auto clicked = chat->cursorForPosition(point);
+            const auto selection = chat->textCursor();
+            const bool inside = selection.hasSelection() && selection.selectionStart() <= clicked.position()
+                             && clicked.position() <= selection.selectionEnd();
+            const auto quote = quoteText(inside ? selection : clicked);
+            if (!quote.isEmpty() && !compose->isReadOnly()) {
+                menu->addSeparator();
+                menu->addAction(inside ? "Цитировать выделенное" : "Цитировать абзац",
+                                this, [this,quote] { insertQuote(quote); });
+            }
             const QUrl url(chat->anchorAt(point));
             if (url.isLocalFile() && QFileInfo(url.toLocalFile()).isFile()) {
                 menu->addSeparator();
@@ -644,6 +655,23 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
     stopButton = new QPushButton("Остановить", body);
     stopButton->setObjectName("codexStop");
     if (mode == Mode::Chat) {
+        CodexLinks::installQuoteStyle(compose);
+        auto *quote = new QToolButton(body);
+        quote->setObjectName("codexQuote");
+        quote->setText("Цитировать");
+        quote->setToolTip("Вставить выделенное в черновик · Ctrl+Shift+Q");
+        quote->hide();
+        actions->addWidget(quote);
+        connect(chat,&QTextBrowser::selectionChanged,quote,[this,quote] {
+            const auto cursor = chat->textCursor();
+            quote->setVisible(cursor.hasSelection() && !quoteText(cursor).isEmpty());
+        });
+        auto *shortcut = new QShortcut(QKeySequence("Ctrl+Shift+Q"),chat);
+        shortcut->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(shortcut,&QShortcut::activated,quote,&QToolButton::click);
+        connect(quote,&QToolButton::clicked,this,[this] {
+            if (chat->textCursor().hasSelection()) insertQuote(quoteText(chat->textCursor()));
+        });
         auto *context = new QToolButton(body);
         context->setObjectName("codexContext");
         context->setText("Контекст…");
@@ -2091,6 +2119,52 @@ bool Codex::addOutputImages(const QJsonObject &item) {
     return !images.isEmpty();
 }
 
+QString Codex::quoteText(QTextCursor cursor) const {
+    if (mode != Mode::Chat || reading) return {};
+    if (cursor.hasSelection()) {
+        const auto start=cursor.selectionStart();
+        int end=cursor.selectionEnd();
+        if (cursor.document()->characterAt(end-1)==QChar::ParagraphSeparator) --end;
+        if (end<=start) return {};
+        cursor.setPosition(start);
+        cursor.setPosition(end,QTextCursor::KeepAnchor);
+    }
+    const auto block = cursor.block();
+    const int index = messageHeadingIndex(block.previous());
+    if (index < 0 || index > transcript.size() || cursor.selectionStart() < block.position() ||
+        cursor.selectionEnd() >= block.position()+block.length()) return {};
+    if (index == transcript.size()) {
+        if (currentText.isEmpty()) return {};
+    } else {
+        const auto message = transcript.at(index).toObject();
+        if (message["role"] != "Кодекс" || message["generatedImage"].toBool()) return {};
+    }
+    // The transcript renders a message as one block with explicit <br> line breaks.
+    if (!cursor.hasSelection()) {
+        const auto line = block.text();
+        const auto pos = cursor.positionInBlock();
+        const auto start = line.left(pos).lastIndexOf(QChar::LineSeparator)+1;
+        const auto end = line.indexOf(QChar::LineSeparator,pos);
+        cursor.setPosition(block.position()+start);
+        cursor.setPosition(block.position()+(end < 0 ? line.size() : end),QTextCursor::KeepAnchor);
+    }
+    return cursor.selection().toPlainText().remove(QChar::ObjectReplacementCharacter).trimmed();
+}
+
+void Codex::insertQuote(const QString &excerpt) {
+    if (excerpt.isEmpty() || compose->isReadOnly()) return;
+    auto cursor = compose->textCursor();
+    cursor.movePosition(QTextCursor::End);
+    const auto before = compose->toPlainText();
+    const QString gap = before.isEmpty() || before.endsWith("\n\n") ? "" : before.endsWith('\n') ? "\n" : "\n\n";
+    cursor.beginEditBlock();
+    cursor.insertText(gap + "> " + QString(excerpt).replace("\n","\n> ") + "\n\n");
+    cursor.endEditBlock();
+    compose->setTextCursor(cursor);
+    compose->setFocus();
+    compose->ensureCursorVisible();
+}
+
 void Codex::render() {
     auto *scroll = chat->verticalScrollBar();
     const int position = scroll->value();
@@ -2141,8 +2215,17 @@ void Codex::render() {
     }
     if (!currentText.isEmpty())
         put(QJsonObject{{"role", "Кодекс"}, {"text", currentText}}, transcript.size());
+    const auto selection = chat->textCursor();
+    const int anchor = selection.anchor(), end = selection.position();
+    const auto selected = selection.selectedText();
     chat->setExtraSelections({});
     chat->setHtml(html);
+    if (!selected.isEmpty() && qMax(anchor,end) < chat->document()->characterCount()) {
+        QTextCursor restored(chat->document());
+        restored.setPosition(anchor);
+        restored.setPosition(end,QTextCursor::KeepAnchor);
+        if (restored.selectedText()==selected) chat->setTextCursor(restored);
+    }
     if (bottom && mode == Mode::Chat)
         scrollToLastMessage();
     else

@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QMouseEvent>
+#include <QPlainTextEdit>
 #include <QRegularExpression>
 #include <QScrollBar>
 #include <QSyntaxHighlighter>
@@ -56,19 +57,41 @@ QString trimPunctuation(QString text) {
     return text;
 }
 
-// Use document layout formats so hovering a link leaves the selection and pinned heading intact.
-class LinkStyle final : public QSyntaxHighlighter {
+class QuoteStyle : public QSyntaxHighlighter {
 public:
-    explicit LinkStyle(QTextBrowser *view) : QSyntaxHighlighter(view->document()), view(view) {
+    QuoteStyle(QWidget *widget, QTextDocument *doc) : QSyntaxHighlighter(doc), owner(widget) {
+        widget->installEventFilter(this);
+    }
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override {
+        if (watched==owner && event->type()==QEvent::PaletteChange)
+            rehighlight();
+        return false;
+    }
+    void highlightBlock(const QString &line) override {
+        for (qsizetype start=0; start<line.size();) {
+            const auto next=line.indexOf(QChar::LineSeparator,start);
+            if (QStringView(line).mid(start).startsWith(u"> "))
+                setFormat(start,(next<0 ? line.size() : next)-start,owner->palette().link().color());
+            if (next<0) break;
+            start=next+1;
+        }
+    }
+private:
+    QWidget *owner;
+};
+
+// Use document layout formats so hovering a link leaves the selection and pinned heading intact.
+class LinkStyle final : public QuoteStyle {
+public:
+    explicit LinkStyle(QTextBrowser *view) : QuoteStyle(view,view->document()), view(view) {
         view->viewport()->setMouseTracking(true);
         view->viewport()->installEventFilter(this);
-        view->installEventFilter(this);
     }
 
 private:
     bool eventFilter(QObject *watched, QEvent *event) override {
-        if (watched == view && event->type() == QEvent::PaletteChange)
-            rehighlight();
+        QuoteStyle::eventFilter(watched,event);
         if (watched == view->viewport() && (event->type() == QEvent::MouseMove || event->type() == QEvent::Leave)) {
             QTextBlock block;
             int position = -1;
@@ -93,7 +116,8 @@ private:
         return false;
     }
 
-    void highlightBlock(const QString &) override {
+    void highlightBlock(const QString &line) override {
+        QuoteStyle::highlightBlock(line);
         const auto block = currentBlock();
         for (auto it = block.begin(); !it.atEnd(); ++it) {
             const auto part = it.fragment();
@@ -116,6 +140,10 @@ private:
 
 void CodexLinks::installStyle(QTextBrowser *view) {
     new LinkStyle(view);
+}
+
+void CodexLinks::installQuoteStyle(QPlainTextEdit *editor) {
+    new QuoteStyle(editor,editor->document());
 }
 
 QString CodexLinks::toHtml(const QString &message, const QString &folder, const ImageRenderer &image) {

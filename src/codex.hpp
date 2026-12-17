@@ -23,6 +23,7 @@ class QLabel;
 class QPlainTextEdit;
 class QPushButton;
 class QSplitter;
+class QTextCursor;
 class CodexTranscript;
 class QToolButton;
 class CodexHistory;
@@ -112,6 +113,8 @@ private:
     void addReply(const QString &message, const QString &itemId);
     bool addOutputImages(const QJsonObject &item);
     void render();
+    QString quoteText(QTextCursor cursor) const;
+    void insertQuote(const QString &excerpt);
     void setRunning(bool active);
     void updateControls();
     void checkAccount();

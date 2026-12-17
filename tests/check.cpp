@@ -567,6 +567,42 @@ private slots:
         QCOMPARE(scroll->value(), position);
     }
 
+    void codexQuotes() {
+        const QJsonArray history{QJsonObject{{"role","Вы"},{"text","Мой вопрос"}},
+            QJsonObject{{"role","Кодекс"},{"text","Первый пункт\n\nКакой формат нужен?\nКакой срок?"}}};
+        Codex chat(tmp.path(),{{"messages",history},{"draft","Черновик"}});
+        chat.resize(980,600);
+        chat.show();
+        auto *view=chat.findChild<QTextBrowser*>("codexTranscript");
+        auto *input=chat.findChild<QPlainTextEdit*>("codexInput");
+        auto *quote=chat.findChild<QToolButton*>("codexQuote");
+        QVERIFY(view && input && quote);
+        view->setTextCursor(view->document()->find("Мой вопрос"));
+        QVERIFY(!quote->isVisible());
+        auto selected=view->document()->find("формат");
+        view->setTextCursor(selected);
+        QVERIFY(quote->isVisible());
+        quote->click();
+        QCOMPARE(input->toPlainText(),"Черновик\n\n> формат\n\n");
+        input->undo();
+        QCOMPARE(input->toPlainText(),"Черновик");
+        QVERIFY(triggerContextAction(view,view->cursorRect(selected).center(),"Цитировать выделенное"));
+        input->insertPlainText("PDF");
+        auto last=view->document()->find("срок");
+        last.clearSelection();
+        view->setTextCursor(last);
+        QVERIFY(triggerContextAction(view,view->cursorRect(last).center(),"Цитировать абзац"));
+        QCOMPARE(input->toPlainText(),"Черновик\n\n> формат\n\nPDF\n\n> Какой срок?\n\n");
+        input->insertPlainText("Завтра");
+        auto multiple=view->document()->find("Какой формат");
+        multiple.setPosition(view->document()->find("срок?").position(),QTextCursor::KeepAnchor);
+        view->setTextCursor(multiple);
+        quote->click();
+        QVERIFY(input->toPlainText().endsWith("Завтра\n\n> Какой формат нужен?\n> Какой срок?\n\n"));
+        QCOMPARE(chat.state()["draft"].toString(),input->toPlainText());
+        QCOMPARE(chat.state()["messages"].toArray(),history);
+    }
+
     void codexPinnedReplies() {
         const auto prefix = QString(49, QChar(u'я')) + QStringLiteral("🌿");
         const QString marker = "вторая строка <ответа>";
