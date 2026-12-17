@@ -1,4 +1,5 @@
 #include "mail_compose.hpp"
+#include "mail_recipients.hpp"
 #include <QDateTime>
 #include <QCompleter>
 #include <QAbstractItemView>
@@ -16,7 +17,6 @@
 #include <QFile>
 #include <QListWidget>
 #include <QMimeDatabase>
-#include <QMimeData>
 #include <QUrl>
 #include <QMessageBox>
 #include <QLineEdit>
@@ -32,7 +32,7 @@
 namespace {
 const QRegularExpression address(R"([a-zA-Z0-9._%+'-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})");
 
-constexpr int attachmentLimit = 98; // The reader accepts 100 parts including envelope and text.
+constexpr int attachmentLimit = 98;
 const QString sizeError = "Письмо с вложениями после кодирования превышает 10 МиБ. Уберите часть файлов.";
 
 QString checkAttachment(const MailAttachment &part) {
@@ -56,22 +56,23 @@ void appendBase64(QByteArray &output, const QByteArray &data) {
     if (encoded.isEmpty()) output += "\r\n";
 }
 
-class LetterBody : public QPlainTextEdit {
-public:
-    using QPlainTextEdit::QPlainTextEdit;
-    std::function<void(const QStringList &)> attach;
-protected:
-    bool canInsertFromMimeData(const QMimeData *data) const override {
-        return data->hasUrls() || QPlainTextEdit::canInsertFromMimeData(data);
+QByteArray mentionHtml(const OutgoingMail &mail) {
+    QString html;
+    qsizetype start=0;
+    for (const auto &tag : mail.mentions) {
+        if (tag.position<start || tag.position>mail.body.size() || !tag.text.startsWith('@') ||
+            !mail.recipients.contains(tag.email,Qt::CaseInsensitive) ||
+            QStringView(mail.body).mid(tag.position,tag.text.size())!=tag.text) continue;
+        html+=QStringView(mail.body).mid(start,tag.position-start).toString().toHtmlEscaped();
+        html+="<a style=\"color:#155a98;background:#e6f1fc;font-weight:600;text-decoration:none\" href=\"mailto:";
+        html+=QString::fromLatin1(QUrl::toPercentEncoding(tag.email,"@.+-"))+"\">"+tag.text.toHtmlEscaped()+"</a>";
+        start=tag.position+tag.text.size();
     }
-    void insertFromMimeData(const QMimeData *data) override {
-        QStringList paths;
-        for (const auto &url : data->urls())
-            if (url.isLocalFile()) paths.append(url.toLocalFile());
-        if (!paths.isEmpty() && attach && !isReadOnly()) attach(paths);
-        else QPlainTextEdit::insertFromMimeData(data);
-    }
-};
+    if (!start) return {};
+    html+=mail.body.mid(start).toHtmlEscaped();
+    return ("<html><body><div style=\"white-space:pre-wrap\">" + html.replace("\r\n","\n").replace("\n","<br>") +
+            "</div></body></html>").toUtf8();
+}
 
 QByteArray encodedSubject(const QString &subject) {
     QByteArray result, chunk;
@@ -112,7 +113,7 @@ Mailboxes parseAddresses(const QString &header) {
 }
 
 void recipientPicker(QLineEdit *field, QLineEdit *other, const Compose::Contacts &book, QLineEdit *self) {
-    field->setPlaceholderText("Имя или адрес, через запятую");
+    field->setPlaceholderText("Имя или адрес через запятую · Enter для подтверждения");
     auto *picker = new QCompleter(field);
     picker->setWidget(field);
     picker->setCaseSensitivity(Qt::CaseInsensitive);
@@ -258,8 +259,19 @@ QString OutgoingMail::prepare() {
         boundary = "chanda-" + QUuid::createUuid().toByteArray(QUuid::WithoutBraces);
         bytes += "Content-Type: multipart/mixed; boundary=\"" + boundary + "\"\r\n\r\n--" + boundary + "\r\n";
     }
+    const auto html=mentionHtml(*this);
+    QByteArray alternative;
+    if (!html.isEmpty()) {
+        alternative="chanda-alt-"+QUuid::createUuid().toByteArray(QUuid::WithoutBraces);
+        bytes+="Content-Type: multipart/alternative; boundary=\""+alternative+"\"\r\n\r\n--"+alternative+"\r\n";
+    }
     bytes += "Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n";
     appendBase64(bytes, QString(body).replace("\r\n","\n").replace("\n","\r\n").toUtf8());
+    if (!html.isEmpty()) {
+        bytes+="--"+alternative+"\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n";
+        appendBase64(bytes,html);
+        bytes+="--"+alternative+"--\r\n";
+    }
     for (const auto &part : attachments) {
         const auto type = QMimeDatabase().mimeTypeForFile(part.name,QMimeDatabase::MatchExtension).name().toLatin1();
         bytes += "--" + boundary + "\r\nContent-Type: " + type + "\r\n";
@@ -324,7 +336,7 @@ void Compose::open(QWidget *parent, const MailAccount &account, Mode mode, const
         void reject() override { if (!sending) QDialog::reject(); }
     } dialog(parent);
     dialog.setWindowTitle("Письмо · " + account.user);
-    dialog.resize(680,520);
+    dialog.resize(760,560);
     auto *form = new QFormLayout(&dialog);
     auto *from = new QLineEdit(&dialog);
     from->setObjectName("outgoingFrom");
@@ -349,16 +361,16 @@ void Compose::open(QWidget *parent, const MailAccount &account, Mode mode, const
     auto *to = new QLineEdit(&dialog);
     auto *cc = new QLineEdit(&dialog);
     auto *subject = new QLineEdit(&dialog);
-    auto *body = new LetterBody(&dialog);
-    body->setObjectName("outgoingBody");
     to->setObjectName("outgoingTo");
     cc->setObjectName("outgoingCc");
     contacts.add(letter);
     recipientPicker(to,cc,contacts,from);
     recipientPicker(cc,to,contacts,from);
-    form->addRow("Кому",to);
+    auto *body = new LetterBody(&dialog,to,cc,from,contacts);
+    body->setObjectName("outgoingBody");
+    form->addRow("Кому",recipientRow(to,cc,contacts));
     auto *copyRow = new QHBoxLayout;
-    copyRow->addWidget(cc);
+    copyRow->addWidget(recipientRow(cc,to,contacts),1);
     auto *showSender = new QToolButton(&dialog);
     showSender->setObjectName("showMailSender");
     showSender->setText("От кого");
@@ -415,12 +427,14 @@ void Compose::open(QWidget *parent, const MailAccount &account, Mode mode, const
     tools->addStretch();
     form->addRow(tools);
     form->addRow(files);
-    auto *hint = new QLabel("Можно перетащить файлы в текст письма. Лимит с кодированием — 10 МиБ.", &dialog);
+    auto *hint = new QLabel("Перетащите контакт между полями или в письмо. Выбор через @ добавляет адрес в «Кому». "
+                            "Файлы можно перетащить в текст. Лимит с кодированием — 10 МиБ.", &dialog);
     hint->setWordWrap(true);
     hint->setTextFormat(Qt::PlainText);
     form->addRow(hint);
     auto *send = new QPushButton("Проверить и отправить…", &dialog);
     send->setObjectName("reviewMail");
+    send->setAutoDefault(false);
     form->addRow(send);
     auto report = [&](const QString &error) {
         hint->setText(error);
@@ -494,6 +508,7 @@ void Compose::open(QWidget *parent, const MailAccount &account, Mode mode, const
         mail.cc = cc->text();
         mail.subject = subject->text();
         mail.body = body->toPlainText();
+        mail.mentions = body->mentions();
         mail.attachments = parts;
         if (responding) mail.parentId = letter.messageId;
         auto error = mail.prepare();
@@ -516,8 +531,21 @@ void Compose::open(QWidget *parent, const MailAccount &account, Mode mode, const
             summary = QString("\nВложения (%1):").arg(parts.size());
             for (const auto &part : std::as_const(parts)) summary += "\n  " + fileLabel(part);
         }
-        preview->setPlainText("От: " + mail.from + "\nКому: " + mail.to + "\nКопия: " + mail.cc +
-                              "\nТема: " + mail.subject + summary + "\n\n" + mail.body);
+        const auto header="От: " + mail.from + "\nКому: " + mail.to + "\nКопия: " + mail.cc +
+                          "\nТема: " + mail.subject + summary + "\n\n";
+        preview->setPlainText(header+mail.body);
+        QList<QTextEdit::ExtraSelection> tags;
+        for (const auto &tag : mail.mentions) {
+            if (!mail.recipients.contains(tag.email,Qt::CaseInsensitive)) continue;
+            QTextEdit::ExtraSelection highlight;
+            highlight.cursor=QTextCursor(preview->document());
+            highlight.cursor.setPosition(header.size()+tag.position);
+            highlight.cursor.setPosition(header.size()+tag.position+tag.text.size(),QTextCursor::KeepAnchor);
+            highlight.format.setForeground(preview->palette().link());
+            highlight.format.setFontWeight(QFont::DemiBold);
+            tags.append(highlight);
+        }
+        preview->setExtraSelections(tags);
         layout->addWidget(preview);
         auto *buttons = new QDialogButtonBox(&confirm);
         auto *back = buttons->addButton("Вернуться",QDialogButtonBox::RejectRole);

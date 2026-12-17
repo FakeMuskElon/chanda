@@ -239,7 +239,7 @@ MailMessage MailMessage::parse(const QByteArray &raw) {
     if (raw.size() > maxBytes)
         return {};
     const auto fields = headers(raw);
-    int parts = 100;
+    int parts = 102; // 98 files, mixed and alternative containers, plain and HTML bodies.
     QList<MailAttachment> files;
     auto body = extract(raw, 0, parts, files).text;
     if (body.isEmpty() && !files.isEmpty())

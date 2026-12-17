@@ -5,6 +5,7 @@
 #include "context_dialog.hpp"
 #include "mail_tab.hpp"
 #include "mail_calendar.hpp"
+#include "mail_recipients.hpp"
 #include "mail_caldav.hpp"
 #include "openproject.hpp"
 #include "mail_credentials.hpp"
@@ -2245,6 +2246,127 @@ private slots:
         Compose::open(nullptr,{"","","","self@example.org"},Compose::Forward,source,"",
                       [](const QByteArray&){QFAIL("unexpected send");},book);
         QVERIFY(selected);
+    }
+
+    void recipientDropsAndMentions() {
+        MailMessage letter;
+        letter.sender="Анна Иванова <anna@example.org>";
+        letter.to="me@example.org";
+        letter.cc="Иван <ivan@example.org>";
+        letter.subject="План проекта";
+        Compose::Contacts book;
+        book.names.insert("new@example.org","Новый контакт");
+        bool complete=false;
+        QTimer::singleShot(0,qApp,[&] {
+            auto *editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            QVERIFY(editor);
+            const auto cleanup=qScopeGuard([&]{ editor->reject(); });
+            auto *to=editor->findChild<QLineEdit*>("outgoingTo");
+            auto *cc=editor->findChild<QLineEdit*>("outgoingCc");
+            auto *cards=editor->findChild<QListWidget*>("outgoingToCards");
+            auto *copies=editor->findChild<QListWidget*>("outgoingCcCards");
+            auto *body=dynamic_cast<Compose::LetterBody*>(editor->findChild<QPlainTextEdit*>("outgoingBody"));
+            QVERIFY(to && cc && body && cards && copies && cards->isVisible() && copies->isVisible());
+            QCOMPARE(cards->count(),1);
+            QCOMPARE(cards->item(0)->text(),"Анна Иванова <anna@example.org>");
+            auto drop=[](QWidget *target,QLineEdit *source,QListWidgetItem *item) {
+                Compose::RecipientDrag mime(source,item->data(Qt::UserRole).toString(),item->data(Qt::UserRole+1).toString());
+                QDragEnterEvent enter(QPoint(3,3),Qt::CopyAction|Qt::MoveAction,&mime,Qt::LeftButton,Qt::NoModifier);
+                QApplication::sendEvent(target,&enter);
+                if (!enter.isAccepted()) return false;
+                QDropEvent event(QPointF(3,3),Qt::CopyAction|Qt::MoveAction,&mime,Qt::LeftButton,Qt::NoModifier);
+                QApplication::sendEvent(target,&event);
+                return event.isAccepted();
+            };
+            QVERIFY(drop(copies->viewport(),to,cards->item(0)));
+            QCOMPARE(cc->text(),"ivan@example.org, anna@example.org");
+            QVERIFY(to->text().isEmpty() && to->isVisible());
+            QCOMPARE(copies->count(),2);
+            QVERIFY(drop(to,cc,copies->item(1)));
+            QCOMPARE(to->text(),"anna@example.org");
+            QCOMPARE(cc->text(),"ivan@example.org");
+            QVERIFY(drop(body->viewport(),to,cards->item(0)));
+            QCOMPARE(body->toPlainText(),"@Анна Иванова <anna@example.org> ");
+            QCOMPARE(to->text(),"anna@example.org");
+            auto *picker=body->findChild<QCompleter*>("mailMentions");
+            QVERIFY(picker);
+            auto tag=[&](const QString &query) {
+                QTest::keyClicks(body,query);
+                if (!picker->popup()->isVisible() || picker->completionCount()!=1) return false;
+                QTest::keyClick(picker->popup(),Qt::Key_Return);
+                return true;
+            };
+            QVERIFY(tag("@ivan"));
+            QVERIFY(cc->text().isEmpty());
+            QCOMPARE(to->text(),"anna@example.org, ivan@example.org");
+            QVERIFY(tag("@new"));
+            QVERIFY(tag("@new"));
+            QCOMPARE(to->text(),"anna@example.org, ivan@example.org, new@example.org");
+            QVERIFY(body->toPlainText().contains("@Иван @Новый контакт @Новый контакт"));
+            QCOMPARE(body->mentions().size(),4);
+            QTest::keyClicks(body,"ordinary@example.org");
+            QVERIFY(!picker->popup()->isVisible());
+            QTest::keyClicks(body," @ann");
+            QTest::keyClick(picker->popup(),Qt::Key_Escape);
+            QVERIFY(editor->isVisible() && !picker->popup()->isVisible());
+            QCOMPARE(body->mentions().size(),4);
+            bool reviewed=false;
+            QTimer::singleShot(0,editor,[&] {
+                auto *confirm=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                if (!confirm) return;
+                auto *preview=confirm->findChild<QPlainTextEdit*>();
+                reviewed=preview && preview->toPlainText().contains("Кому: "+to->text()+"\nКопия: \n") &&
+                         preview->extraSelections().size()==4 &&
+                         preview->extraSelections().at(1).cursor.selectedText()=="@Иван";
+                confirm->reject();
+            });
+            editor->findChild<QPushButton*>("reviewMail")->click();
+            QVERIFY(reviewed);
+            auto tagged=body->document()->find("@Иван");
+            tagged.insertText("Изменено");
+            QCOMPARE(body->mentions().size(),3);
+            body->undo();
+            QCOMPARE(body->mentions().size(),4);
+            auto *add=editor->findChild<QToolButton*>("outgoingToAdd");
+            QVERIFY(add);
+            add->click();
+            QVERIFY(to->isVisible());
+            to->insert("plain@external.example");
+            QTest::keyClick(to,Qt::Key_Return);
+            QVERIFY(cards->isVisible());
+            QCOMPARE(cards->count(),4);
+            cards->setCurrentRow(3);
+            QTest::keyClick(cards,Qt::Key_Delete);
+            QCOMPARE(to->text(),"anna@example.org, ivan@example.org, new@example.org");
+            complete=true;
+        });
+        Compose::open(nullptr,{"","","","me@example.org"},Compose::All,letter,"",
+                      [](const QByteArray&){QFAIL("unexpected send");},book);
+        QVERIFY(complete);
+    }
+
+    void mentionMailFormat() {
+        OutgoingMail out;
+        out.from="me@example.org";
+        out.to="contact+list@example.org";
+        out.subject="Проверка";
+        out.body="Привет, @Анна & Ко!\n<текст>";
+        out.mentions={{8,"@Анна & Ко",out.to}};
+        out.attachments={{"report.txt","abc",1}};
+        QCOMPARE(out.prepare(),QString{});
+        QVERIFY(out.bytes.contains("multipart/mixed") && out.bytes.contains("multipart/alternative"));
+        const auto read=MailMessage::parse(out.bytes);
+        QCOMPARE(read.body,out.body);
+        QCOMPARE(read.attachments.size(),1);
+        const auto start=out.bytes.indexOf("Content-Type: text/html;");
+        QVERIFY(start>0);
+        const auto first=out.bytes.indexOf("\r\n\r\n",start)+4;
+        const auto html=QByteArray::fromBase64(out.bytes.mid(first,out.bytes.indexOf("\r\n--",first)-first));
+        QVERIFY(html.contains("href=\"mailto:contact+list@example.org\"") && html.contains("@Анна &amp; Ко"));
+        QVERIFY(html.contains("&lt;текст&gt;") && !html.contains("<текст>"));
+        out.body.replace("Анна","Ольга");
+        QCOMPARE(out.prepare(),QString{});
+        QVERIFY(!out.bytes.contains("text/html"));
     }
 
     void mailFolderToggle() {

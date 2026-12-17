@@ -11,7 +11,9 @@ struct MailAccount {
 };
 
 struct OutgoingMail {
+    struct Mention { int position; QString text, email; };
     QString from, to, cc, subject, body, parentId;
+    QList<Mention> mentions;
     QStringList recipients;
     QList<MailAttachment> attachments;
     QByteArray bytes;

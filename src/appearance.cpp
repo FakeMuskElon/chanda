@@ -231,6 +231,12 @@ void apply(const Theme &colors) {
         QLabel#listingStatus { color: %2; padding: 3px 4px; }
         QListWidget { background: transparent; padding: 0; }
         QListWidget::item { min-height: 28px; padding-left: 4px; border-radius: %8px; }
+        QListWidget#outgoingToCards::item, QListWidget#outgoingCcCards::item {
+            padding: 3px 8px; margin-right: 4px; border: 1px solid %4; background: %5; color: %1; }
+        QListWidget#outgoingToCards::item:hover, QListWidget#outgoingCcCards::item:hover {
+            background: %3; border-color: %1; }
+        QListWidget#outgoingToCards::item:selected, QListWidget#outgoingCcCards::item:selected {
+            background: %6; color: %7; }
         QListWidget::item:hover, QToolButton:hover, QPushButton:hover { background: %3; }
         QToolButton, QPushButton { border: 1px solid %4; background: %5;
             border-radius: %8px; padding: 5px 8px; }
