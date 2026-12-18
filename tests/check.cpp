@@ -37,6 +37,7 @@
 #include <QDateTime>
 #include <QMimeData>
 #include <QToolButton>
+#include <QToolTip>
 #include <QComboBox>
 #include <QFile>
 #include <QFileDialog>
@@ -1859,11 +1860,21 @@ private slots:
             auto *files = editor->findChild<QListWidget*>("outgoingFiles");
             auto *original = editor->findChild<QPushButton*>("attachOriginal");
             auto *remove = editor->findChild<QPushButton*>("removeAttachment");
-            if (files && original && remove && files->count()==0) {
+            auto *help = editor->findChild<QToolButton*>("mailComposeHelp");
+            auto *status = editor->findChild<QLabel*>("mailComposeStatus");
+            if (files && original && remove && files->count()==0 && help && status) {
+                checked = help->isVisible() && help->text()=="?" && status->isHidden() &&
+                          help->toolTip().contains("Перетащите контакт") && help->toolTip().contains("10 МиБ");
+                help->click();
+                checked &= QToolTip::text()==help->toolTip();
+                QToolTip::hideText();
                 original->click();
                 original->click();
                 remove->click();
-                checked = files->count()==1 && files->item(0)->text().contains("Отчёт");
+                checked &= files->count()==1 && files->item(0)->text().contains("Отчёт") &&
+                           status->isVisible() && status->text().contains("Прикреплено файлов: 1");
+                remove->click();
+                checked &= files->count()==0 && status->isHidden() && help->isVisible();
             }
             editor->reject();
         });

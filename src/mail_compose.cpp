@@ -425,19 +425,36 @@ void Compose::open(QWidget *parent, const MailAccount &account, Mode mode, const
     original->setVisible(!letter.attachments.isEmpty() && mode==Forward);
     remove->setEnabled(false);
     tools->addStretch();
+    auto *help = new QToolButton(&dialog);
+    help->setObjectName("mailComposeHelp");
+    help->setText("?");
+    help->setAccessibleName("Подсказки по написанию письма");
+    help->setToolTip("Перетащите контакт между «Кому» и «Копия» или в текст письма.\n"
+                     "Введите @ и выберите контакт, чтобы добавить его в «Кому».\n"
+                     "Перетащите файлы в текст письма, чтобы прикрепить их.\n"
+                     "Размер письма после кодирования — до 10 МиБ.");
+    QObject::connect(help, &QToolButton::clicked, help, [help] {
+        QToolTip::showText(help->mapToGlobal(help->rect().bottomLeft()), help->toolTip(), help);
+    });
+    tools->addWidget(help);
     form->addRow(tools);
     form->addRow(files);
-    auto *hint = new QLabel("Перетащите контакт между полями или в письмо. Выбор через @ добавляет адрес в «Кому». "
-                            "Файлы можно перетащить в текст. Лимит с кодированием — 10 МиБ.", &dialog);
-    hint->setWordWrap(true);
-    hint->setTextFormat(Qt::PlainText);
-    form->addRow(hint);
+    auto *status = new QLabel(&dialog);
+    status->setObjectName("mailComposeStatus");
+    status->setWordWrap(true);
+    status->setTextFormat(Qt::PlainText);
+    status->hide();
+    form->addRow(status);
+    const auto setStatus = [status](const QString &text) {
+        status->setText(text);
+        status->setVisible(!text.isEmpty());
+    };
     auto *send = new QPushButton("Проверить и отправить…", &dialog);
     send->setObjectName("reviewMail");
     send->setAutoDefault(false);
     form->addRow(send);
     auto report = [&](const QString &error) {
-        hint->setText(error);
+        setStatus(error);
         QMessageBox message(QMessageBox::Warning,"Отправка письма",{},QMessageBox::Ok,&dialog);
         message.setTextFormat(Qt::PlainText);
         message.setText(error);
@@ -461,7 +478,7 @@ void Compose::open(QWidget *parent, const MailAccount &account, Mode mode, const
         files->show();
         files->setCurrentItem(item);
         remove->setEnabled(true);
-        hint->setText(QString("Прикреплено файлов: %1. При отправке используется копия на момент добавления.").arg(parts.size()));
+        setStatus(QString("Прикреплено файлов: %1. При отправке используется копия на момент добавления.").arg(parts.size()));
         return true;
     };
     body->attach = [&](const QStringList &paths) {
@@ -499,7 +516,7 @@ void Compose::open(QWidget *parent, const MailAccount &account, Mode mode, const
         delete files->takeItem(row);
         files->setVisible(!parts.isEmpty());
         remove->setEnabled(!parts.isEmpty());
-        hint->setText(QString("Прикреплено файлов: %1").arg(parts.size()));
+        setStatus(parts.isEmpty() ? QString{} : QString("Прикреплено файлов: %1").arg(parts.size()));
     });
     QObject::connect(send,&QPushButton::clicked,&dialog,[&] {
         OutgoingMail mail;
@@ -560,7 +577,7 @@ void Compose::open(QWidget *parent, const MailAccount &account, Mode mode, const
         for (auto *button : {send,add,original,remove}) button->setEnabled(false);
         for (auto *edit : {from,to,cc,subject}) edit->setReadOnly(true);
         body->setReadOnly(true);
-        hint->setText("Отправка…");
+        setStatus("Отправка…");
         QFutureWatcher<QString> watcher;
         QEventLoop loop;
         QObject::connect(&watcher,&QFutureWatcher<QString>::finished,&loop,&QEventLoop::quit);
