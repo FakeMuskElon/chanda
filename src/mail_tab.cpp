@@ -103,6 +103,10 @@ QLabel *label(QWidget *parent) {
 QString subject(const MailMessage &letter) {
     return letter.subject.isEmpty() ? QString("Без темы") : letter.subject;
 }
+
+QDateTime listDate(const MailMessage &letter) {
+    return letter.receivedAt.isValid() ? letter.receivedAt : QDateTime::fromString(letter.date, Qt::RFC2822Date);
+}
 }
 
 MailTab::MailTab(QWidget *parent) : QWidget(parent), imap(new ImapClient(this)) {
@@ -405,8 +409,10 @@ MailTab::MailTab(QWidget *parent) : QWidget(parent), imap(new ImapClient(this)) 
         members->setEnabled(false);
         if (section==Inbox) list->setEnabled(false);
     });
-    connect(imap,&ImapClient::header,this,[this](quint32 uid,const QByteArray &raw,bool unread) {
+    connect(imap,&ImapClient::header,this,[this](quint32 uid,const QByteArray &raw,bool unread,const QDateTime &receivedAt) {
         auto letter = MailMessage::parse(raw);
+        if (mailbox.compare("INBOX", Qt::CaseInsensitive)==0)
+            letter.receivedAt = receivedAt;
         letter.unread = unread;
         pending.prepend({uid,letter});
     });
@@ -782,8 +788,7 @@ void MailTab::showEvent(QShowEvent *event) {
 void MailTab::addRow(const MailMessage &letter, quint32 uid) {
     auto *row = new QListWidgetItem(subject(letter) + '\n' + letter.sender, list);
     row->setToolTip(Qt::convertFromPlainText(letter.sender + "\n" + subject(letter) + "\n" + letter.date));
-    auto date=QDateTime::fromString(letter.date,Qt::RFC2822Date).toLocalTime();
-    row->setData(DateRole,date.toString(date.date()==QDate::currentDate() ? "hh:mm" : "dd.MM.yy"));
+    row->setData(DateRole, listDate(letter).toLocalTime().toString("dd.MM.yy HH:mm"));
     row->setData(UnreadRole,letter.unread);
     row->setData(Qt::UserRole, uid);
 }
@@ -891,8 +896,7 @@ void MailTab::reload() {
     std::stable_sort(indices.begin(),indices.end(),[&](int a,int b) {
         const auto &x=letterAt(a), &y=letterAt(b);
         if (sort==2 && x.sender!=y.sender) return QString::localeAwareCompare(x.sender,y.sender)<0;
-        auto left=QDateTime::fromString(x.date,Qt::RFC2822Date), right=QDateTime::fromString(y.date,Qt::RFC2822Date);
-        return sort==1 ? left<right : left>right;
+        return sort==1 ? listDate(x)<listDate(y) : listDate(x)>listDate(y);
     });
     QHash<QString,QListWidgetItem *> groups;
     bool restored=false;

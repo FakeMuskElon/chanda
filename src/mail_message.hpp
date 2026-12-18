@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QDateTime>
 #include <QJsonObject>
 
 struct MailAttachment {
@@ -14,6 +15,7 @@ struct MailMessage {
     bool unread = false;
     QList<MailAttachment> attachments = {};
     QString attachmentKey = {};
+    QDateTime receivedAt = {};
     QString topic() const;
     QString id() const;
     QJsonObject json() const;

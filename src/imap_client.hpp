@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QDateTime>
 #include <QObject>
 #include <QSslSocket>
 #include <QTimer>
@@ -13,6 +14,7 @@ public:
     void refresh(const QByteArray &folder = {}, int limit = 100);
     void appendSent(const QByteArray &folder, const QByteArray &mail);
     static QString decodeFolder(const QByteArray &wire);
+    static QDateTime internalDate(const QString &fetch);
     void fetch(quint32 uid);
     void markOpened(quint32 uid);
     void close();
@@ -24,7 +26,7 @@ signals:
     void listing();
     void folderFound(const QByteArray &wire, const QString &separator, const QByteArray &flags);
     void inboxStatus(quint32 next, int unread);
-    void header(quint32 uid, const QByteArray &raw, bool unread);
+    void header(quint32 uid, const QByteArray &raw, bool unread, const QDateTime &receivedAt);
     void copyFinished(bool success);
     void message(quint32 uid, const QByteArray &raw);
     void readStatus(quint32 uid, bool success);

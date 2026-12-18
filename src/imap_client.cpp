@@ -146,18 +146,25 @@ void ImapClient::read() {
     }
 }
 
+QDateTime ImapClient::internalDate(const QString &fetch) {
+    static const QRegularExpression pattern(R"rx(\bINTERNALDATE\s+" *([^"]+)")rx",
+                                            QRegularExpression::CaseInsensitiveOption);
+    return QDateTime::fromString(pattern.match(fetch).captured(1), "d-MMM-yyyy HH:mm:ss tt");
+}
+
 void ImapClient::line(const QByteArray &data) {
     // A FETCH literal may contain arbitrary text, including apparent IMAP commands.
     // Parse exactly its advertised byte count before looking for tags or UIDs.
     if (!fetchLine.isEmpty()) {
         static const QRegularExpression uidPattern(R"(\bUID\s+(\d+)\b)", QRegularExpression::CaseInsensitiveOption);
-        const auto uid = uidPattern.match(QString::fromLatin1(fetchLine + ' ' + data)).captured(1).toUInt();
-        const bool unread = !(fetchLine + data).toUpper().contains("\\SEEN");
+        const auto attributes = QString::fromLatin1(fetchLine + ' ' + data);
+        const auto uid = uidPattern.match(attributes).captured(1).toUInt();
+        const bool unread = !attributes.contains("\\Seen", Qt::CaseInsensitive);
         fetchLine.clear();
         if (!uid || !data.trimmed().endsWith(')'))
             return fail("Не удалось разобрать письмо IMAP.");
         if (phase == Phase::Headers)
-            emit header(uid, literal, unread);
+            emit header(uid, literal, unread, internalDate(attributes));
         else if (phase == Phase::Message && uid == requested) {
             emit message(uid, literal);
             requested = 0;
@@ -247,7 +254,7 @@ void ImapClient::line(const QByteArray &data) {
         refresh();
     } else if (phase == Phase::Select && count > 0) {
         const auto range = QByteArray::number(count > quint32(limit) ? count - limit + 1 : 1) + ':' + QByteArray::number(count);
-        send(Phase::Headers, "FETCH " + range + " (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM DATE SUBJECT TO CC REPLY-TO MESSAGE-ID)])");
+        send(Phase::Headers, "FETCH " + range + " (UID FLAGS INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM DATE SUBJECT TO CC REPLY-TO MESSAGE-ID)])");
     } else if (phase == Phase::Message && opened) {
         send(Phase::MarkRead, "UID STORE " + QByteArray::number(opened) + " +FLAGS.SILENT (\\Seen)");
     } else if (phase == Phase::Message && requested) {

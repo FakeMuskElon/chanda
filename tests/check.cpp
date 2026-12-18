@@ -2439,6 +2439,35 @@ private slots:
         QVERIFY(folders->isVisible());
     }
 
+    void mailListTimestamps() {
+        const auto received = ImapClient::internalDate(
+            "* 2 FETCH (UID 42 INTERNALDATE \" 7-Jan-2022 23:45:13 -0430\" FLAGS ())");
+        QCOMPARE(received, QDateTime::fromString("2022-01-08T04:15:13Z", Qt::ISODate));
+        QCOMPARE(ImapClient::internalDate("internaldate \"08-Jan-2022 07:15:13 +0300\")"), received);
+        QVERIFY(!ImapClient::internalDate("UID 1 FLAGS ()").isValid());
+        QVERIFY(!ImapClient::internalDate("INTERNALDATE \"invalid\"").isValid());
+
+        MailTab mail(nullptr);
+        auto *client = mail.findChild<ImapClient*>();
+        auto *list = mail.findChild<QListWidget*>("mailList");
+        auto *order = mail.findChild<QComboBox*>("mailOrder");
+        QVERIFY(client && list && order);
+        const auto sent = QDateTime::fromString("2022-01-08T03:01:00Z", Qt::ISODate);
+        const auto today = QDateTime::currentDateTime();
+        client->listing();
+        client->header(1, "Subject: Earlier\nDate: 08 Jan 2022 03:01:00 +0000\n\n", false, {});
+        client->header(2, "Subject: Later\nDate: 07 Jan 2022 01:00:00 +0000\n\n", true, received);
+        client->header(3, "Subject: Today\n\n", false, today);
+        client->finished();
+        QCOMPARE(list->count(), 3);
+        const auto stamp = [list](int i) { return list->item(i)->data(Qt::UserRole + 4).toString(); };
+        QCOMPARE(stamp(0), today.toString("dd.MM.yy HH:mm"));
+        QCOMPARE(stamp(1), received.toLocalTime().toString("dd.MM.yy HH:mm"));
+        QCOMPARE(stamp(2), sent.toLocalTime().toString("dd.MM.yy HH:mm"));
+        order->setCurrentIndex(1);
+        QCOMPARE(stamp(0), sent.toLocalTime().toString("dd.MM.yy HH:mm"));
+    }
+
     void mailThreads() {
         QTemporaryDir tmp;
         MailTab mail(nullptr);
