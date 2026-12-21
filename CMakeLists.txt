@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Chanda VERSION 1.25.0 LANGUAGES C CXX)
+project(Chanda VERSION 1.26.0 LANGUAGES C CXX)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Concurrent Svg Network)
 qt_standard_project_setup()
@@ -53,6 +53,7 @@ set_source_files_properties(src/mail_tab.cpp PROPERTIES COMPILE_DEFINITIONS "CHA
 target_sources(listva_core PRIVATE src/bentwire_character.cpp src/editor_syntax.cpp src/editor_surface.cpp)
 target_sources(listva_core PRIVATE src/performance_metrics.cpp src/performance_widget.cpp)
 target_sources(listva_core PRIVATE src/extension_package.cpp src/extension_package.hpp)
+target_sources(listva_core PRIVATE src/updates.cpp src/update_install.cpp)
 if(CHANDA_PDF_VIEWER)
     find_package(Qt6 6.8 REQUIRED COMPONENTS PdfWidgets)
     target_sources(listva_core PRIVATE src/pdf_tab.cpp src/pdf_tab.hpp)

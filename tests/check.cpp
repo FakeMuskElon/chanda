@@ -22,6 +22,7 @@
 #include "extension_package.hpp"
 #include "files.hpp"
 #include "window.hpp"
+#include "updates.hpp"
 #include "miniz.h"
 
 #include <QAction>
@@ -29,6 +30,7 @@
 #include <QBuffer>
 #include <QCheckBox>
 #include <QContextMenuEvent>
+#include <QCryptographicHash>
 #include <QClipboard>
 #include <QDropEvent>
 #include <QDialog>
@@ -888,6 +890,129 @@ private slots:
         filter.to = "31.02.2026";
         QVERIFY(!Files::parseFilter(filter, from, to, min, max));
     }
+    void updateReleases() {
+        const auto row = [](QString tag) {
+            return QJsonObject{{"tag_name", tag}, {"draft", false}, {"prerelease", false}};
+        };
+        auto preview = row("v9.0.0");
+        preview["prerelease"] = true;
+        auto draft = row("v8.0.0");
+        draft["draft"] = true;
+        auto stable = row("v1.10.0");
+        const auto url = QStringLiteral("https://github.com/FakeMuskElon/chanda/releases/download/"
+                                        "v1.10.0/Chanda-1.10.0-Windows-x64-portable.zip");
+        QJsonObject asset{{"name", url.section('/', -1)}, {"size", 123}, {"state", "uploaded"},
+                          {"browser_download_url", url}, {"digest", "sha256:" + QString(64, 'a')}};
+        QString error;
+        const auto check = [&](QString arch = "x64") {
+            stable["assets"] = QJsonArray{asset};
+            const QJsonArray rows{preview, row("v2.0.0-beta"), stable, row("v1.9.9"), draft};
+            return Updates::latest(QJsonDocument(rows).toJson(), arch, error);
+        };
+        const auto release = check();
+        QVERIFY(error.isEmpty());
+        QCOMPARE(release.version, QVersionNumber(1,10,0));
+        QCOMPARE(release.download, QUrl(url));
+        QCOMPARE(release.sha256.size(), 32);
+        QCOMPARE(release.size, 123);
+        QVERIFY(check("arm64").download.isEmpty());
+        asset["browser_download_url"] = "https://example.org/other.zip";
+        QVERIFY(check().download.isEmpty());
+        asset["browser_download_url"] = url;
+        asset.remove("digest");
+        QVERIFY(check().download.isEmpty());
+        Updates::latest("not JSON", "x64", error);
+        QVERIFY(!error.isEmpty());
+        QVERIFY(Updates::trustedRedirect(QUrl("https://release-assets.githubusercontent.com/download")));
+        QVERIFY(!Updates::trustedRedirect(QUrl("http://release-assets.githubusercontent.com/download")));
+        QVERIFY(!Updates::trustedRedirect(QUrl("https://release-assets.githubusercontent.com.example.org/download")));
+    }
+
+    void updateInstallation() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        QDir package(root.filePath("package"));
+        QVERIFY(package.mkpath("plugins/platforms"));
+        QStringList paths;
+        for (auto *name : {"Chanda.exe", "qt.conf", "Chanda.portable", "Qt6Core.dll", "Qt6Gui.dll",
+                           "Qt6Widgets.dll", "Qt6Network.dll", "plugins/platforms/qwindows.dll"}) {
+            paths << package.filePath(name);
+            QVERIFY(put(paths.last(), "new"));
+        }
+        const auto archive = package.filePath("test.zip");
+        QCOMPARE(Files::createZip(paths, archive), QString());
+        Updates::Release release;
+        release.size = QFileInfo(archive).size();
+        QDir stage(root.path());
+        QVERIFY(!Updates::prepare(archive, stage, release).isEmpty());
+        QVERIFY(!stage.exists("payload"));
+        release.sha256 = QCryptographicHash::hash(get(archive), QCryptographicHash::Sha256);
+        QCOMPARE(Updates::prepare(archive, stage, release), QString());
+        QDir payload(stage.filePath("payload"));
+        for (bool portable : {true, false}) {
+            QDir app(root.filePath(portable ? "portable" : "installed"));
+            const QDir bin(portable ? app.path() : app.filePath("bin"));
+            QVERIFY(bin.mkpath("data"));
+            QVERIFY(app.mkpath("plugins/platforms"));
+            if (portable) QVERIFY(put(bin.filePath("Chanda.portable"), {}));
+            const auto exe = bin.filePath("Chanda.exe");
+            const auto plugin = app.filePath("plugins/platforms/qwindows.dll");
+            QVERIFY(put(exe, "old"));
+            QVERIFY(put(plugin, "old"));
+            QVERIFY(put(bin.filePath("qt.conf"), "old"));
+            QVERIFY(put(bin.filePath("data/settings.ini"), "preserve"));
+            const auto fail = Updates::install(payload, bin, QDir(app.filePath("rollback")), [] { return false; });
+            QVERIFY(!fail.isEmpty());
+            QCOMPARE(get(exe), "old");
+            QCOMPARE(get(plugin), "old");
+            QVERIFY(!bin.exists("Qt6Core.dll"));
+            QCOMPARE(Updates::install(payload, bin, QDir(app.filePath("backup")), [] { return true; }), QString());
+            QCOMPARE(get(exe), "new");
+            QCOMPARE(get(plugin), "new");
+            QCOMPARE(get(bin.filePath("qt.conf")), portable ? "new" : "old");
+            QCOMPARE(bin.exists("Chanda.portable"), portable);
+            QCOMPARE(get(bin.filePath("data/settings.ini")), "preserve");
+            QCOMPARE(get(app.filePath(portable ? "backup/Chanda.exe" : "backup/bin/Chanda.exe")), "old");
+        }
+        QVERIFY(payload.mkpath("data"));
+        QVERIFY(put(payload.filePath("data/settings.ini"), "unexpected"));
+        QVERIFY(!Updates::install(payload, package, QDir(root.filePath("bad")), [] { return true; }).isEmpty());
+        QVERIFY(!package.exists("data/settings.ini"));
+    }
+
+    void updatePage() {
+        Window window(tmp.path());
+        window.findChild<QToolButton *>("settingsButton")->click();
+        auto *pages = window.findChild<QTabWidget *>("settingsTabs");
+        QVERIFY(pages);
+        auto *updates = pages->findChild<QWidget *>("updatesPage");
+        QVERIFY(updates);
+        QCOMPARE(pages->tabText(pages->indexOf(updates)), "Обновления");
+        pages->setCurrentWidget(updates);
+        auto *check = updates->findChild<QPushButton *>("checkUpdates");
+        QVERIFY(check && check->isEnabled());
+        QCOMPARE(check->text(), "Проверить обновления");
+        window.findChild<QDialog *>("appSettings")->reject();
+    }
+
+    void liveUpdateDownload() {
+        if (!qEnvironmentVariableIsSet("CHANDA_CHECK_UPDATES") || Updates::architecture().isEmpty())
+            QSKIP("Optional check against public GitHub releases");
+        const auto current = qApp->applicationVersion();
+        auto restoreVersion = qScopeGuard([&] { qApp->setApplicationVersion(current); });
+        qApp->setApplicationVersion("1.0.0");
+        QDialog settings;
+        auto *page = Updates::page(&settings, &settings);
+        auto *check = page->findChild<QPushButton *>("checkUpdates");
+        auto *status = page->findChild<QLabel *>("updateStatus");
+        check->click();
+        QTRY_VERIFY_WITH_TIMEOUT(check->text() != "Отменить", 45000);
+        QVERIFY2(check->text().startsWith("Скачать"), qPrintable(status->text()));
+        check->click();
+        QTRY_VERIFY_WITH_TIMEOUT(check->isEnabled() && check->text() != "Отменить", 180000);
+        QVERIFY2(check->text() == "Установить и перезапустить", qPrintable(status->text()));
+    }
+
     void zip() {
         mz_zip_archive writer{};
         QVERIFY(mz_zip_writer_init_heap(&writer, 0, 0));

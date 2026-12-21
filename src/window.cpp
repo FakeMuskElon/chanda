@@ -19,6 +19,7 @@
 #endif
 #include "performance_widget.hpp"
 #include "portable.hpp"
+#include "updates.hpp"
 #ifdef CHANDA_MEDIA_PLAYER
 #include "media_runtime.hpp"
 #include "media_plugin.hpp"
@@ -620,6 +621,7 @@ void Window::openSettings() {
         row(Extension::Ssh, "SSH-клиент", "enableSsh", "Интерактивный терминал PuTTY (1,7 МБ).", sshPackage);
     row(Extension::Performance, "Производительность", "enablePerformanceWidget", {});
     extensionLayout->addStretch(1);
+    pages->addTab(Updates::page(dialog, this), "Обновления");
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
     buttons->button(QDialogButtonBox::Close)->setText("Закрыть");

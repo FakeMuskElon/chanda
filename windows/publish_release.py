@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import zipfile
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -13,6 +14,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "FakeMuskElon/chanda"
+REPO_ID = 1497032014
 API = f"https://api.github.com/repos/{REPO}"
 
 
@@ -39,6 +41,15 @@ def publish(tag, commit, built_archive):
     if archive.parent != ROOT / "dist" or not re.fullmatch(
             rf"Chanda-{re.escape(version)}-Windows-(x86|x64|arm64)-portable\.zip", archive.name):
         raise ValueError("Unexpected portable archive")
+    with zipfile.ZipFile(archive) as package:
+        names = set(package.namelist())
+        required = {"Chanda.exe", "qt.conf", "Chanda.portable", "plugins/platforms/qwindows.dll"}
+        if not required <= names or package.testzip():
+            raise ValueError("Incomplete or corrupt portable archive")
+        if any(name.lower().startswith(("data/", "aiassist/", ".git/", ".codex/")) or
+               name.lower().endswith((".eml", ".ini", ".log", ".key", ".pem", ".pfx", ".pdb"))
+               for name in names):
+            raise ValueError("Unexpected personal or development files in the portable archive")
     with archive.open("rb") as stream:
         digest = hashlib.sha256()
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
@@ -60,8 +71,9 @@ def publish(tag, commit, built_archive):
             body = response.read()
             return json.loads(body) if body else None
 
-    if not api(API)["private"]:
-        raise ValueError("Expected the private Chanda repository")
+    repository = api(API)
+    if repository["id"] != REPO_ID or repository["full_name"] != REPO or not repository["permissions"]["push"]:
+        raise ValueError("Expected write access to the original Chanda repository")
     if git("tag", "--list", tag):
         if git("rev-parse", tag + "^{commit}") != commit:
             raise ValueError("Version already belongs to a different commit. Increment the project version.")
@@ -77,8 +89,10 @@ def publish(tag, commit, built_archive):
         # Some GitHub installations omit drafts from the lookup by tag.
         release = next((r for r in api(API + "/releases?per_page=100") if r["tag_name"] == tag), None)
     if not release:
+        notes = ROOT / "windows" / "releases" / f"{tag}.md"
         release = api(API + "/releases", "POST", json.dumps({
             "tag_name": tag, "name": f"чанда {version}", "draft": True, "generate_release_notes": True,
+            **({"body": notes.read_text(encoding="utf-8")} if notes.is_file() else {}),
         }).encode())
     asset = next((a for a in release["assets"] if a["name"] == archive.name), None)
     if asset and asset["state"] == "starter" and not asset["size"] and release["draft"]:
@@ -88,12 +102,11 @@ def publish(tag, commit, built_archive):
         target = release["upload_url"].split("{")[0] + "?" + urlencode({"name": archive.name})
         with archive.open("rb") as stream:
             asset = api(target, "POST", stream, {"Content-Type": "application/zip", "Content-Length": str(archive.stat().st_size)})
-        if asset["size"] != archive.stat().st_size or asset.get("digest") != "sha256:" + digest.hexdigest():
-            raise ValueError("Uploaded archive differs from the local build")
-    if asset["state"] != "uploaded" or not asset["size"] or not asset.get("digest"):
-        raise ValueError("Incomplete portable release asset")
+    if (asset["state"] != "uploaded" or asset["size"] != archive.stat().st_size
+            or asset.get("digest") != "sha256:" + digest.hexdigest()):
+        raise ValueError("The release asset is incomplete or differs from the tested build")
     if release["draft"]:
-        release = api(release["url"], "PATCH", b'{"draft":false}')
+        release = api(release["url"], "PATCH", b'{"draft":false,"prerelease":false,"make_latest":"true"}')
     print("Release:", release["html_url"])
     print("Download:", f"https://github.com/{REPO}/releases/download/{tag}/{archive.name}")
 

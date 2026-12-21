@@ -138,6 +138,9 @@ try {
     $tests = if ($Test) { 'ON' } else { 'OFF' }
     cmake -S $PSScriptRoot -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$qt" "-DLISTVA_TESTS=$tests" @flags
     if ($LASTEXITCODE) { throw 'CMake configuration failed.' }
+    if ($publishCommit -and (Select-String -LiteralPath (Join-Path $build 'CMakeCache.txt') -Pattern '^CHANDA_IMAP_HOST:[^=]+=.+')) {
+        throw 'Public builds must not include a custom IMAP host. Use -LocalOnly for corporate builds.'
+    }
     cmake --build $build --parallel
     if ($LASTEXITCODE) { throw 'Build failed.' }
     if ($Test) {

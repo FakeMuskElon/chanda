@@ -1,5 +1,6 @@
 #include "window.hpp"
 #include "portable.hpp"
+#include "updates.hpp"
 
 #include <QApplication>
 #include <QCommandLineParser>
@@ -27,6 +28,18 @@ int main(int argc, char **argv) {
         app.installTranslator(&qtText);
 
     QCommandLineParser args;
+#ifdef Q_OS_WIN
+    // The verified, staged copy waits for the old process to release its files.
+    const auto command = app.arguments();
+    if (command.size() == 3 && command[1] == "--apply-update")
+        return Updates::apply(command[2].toLongLong());
+    if (command.size() == 3 && command[1] == "--updated-from") {
+        Updates::cleanUp(command[2]);
+        QCommandLineOption updated("updated-from", {}, "ticket");
+        updated.setFlags(QCommandLineOption::HiddenFromHelp);
+        args.addOption(updated);
+    }
+#endif
     args.setApplicationDescription("чанда — файловый менеджер");
     args.addHelpOption();
     args.addVersionOption();
