@@ -48,6 +48,9 @@
 #include <QSysInfo>
 #include <QShortcut>
 #include <QTextBlock>
+#include <QTextFrame>
+#include <QAbstractTextDocumentLayout>
+#include <QScopedValueRollback>
 #include <QTextDocumentFragment>
 #include <QTextBrowser>
 #include <QTimer>
@@ -641,27 +644,8 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
         compose->setPlaceholderText("Например: собери письма от поставщика за неделю и выпиши сроки, решения и открытые вопросы");
     compose->setPlainText(text(saved, "draft"));
     compose->installEventFilter(this);
-    choices = new QListWidget(body);
-    choices->setObjectName("codexChoices");
-    choices->setAccessibleName("Варианты ответа");
-    choices->setWordWrap(true);
-    choices->setTextElideMode(Qt::ElideNone);
-    choices->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    choices->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
-    choices->hide();
-    bodyLayout->addWidget(choices);
-    const auto choose = [this](QListWidgetItem *item) {
-        if (running || compose->isReadOnly()) return;
-        auto draft = compose->toPlainText();
-        if (!chosenReply.isEmpty() && (draft == chosenReply || draft.startsWith(chosenReply + "\n")))
-            draft.remove(0, chosenReply.size() + 1);
-        chosenReply = item->text();
-        compose->setPlainText(chosenReply + "\n" + draft);
-        compose->moveCursor(QTextCursor::End);
-        compose->setFocus();
-    };
-    connect(choices, &QListWidget::itemClicked, this, choose);
-    connect(choices, &QListWidget::itemActivated, this, choose);
+    chat->viewport()->installEventFilter(this);
+    connect(chat->verticalScrollBar(), &QScrollBar::valueChanged, this, &Codex::positionChoices);
     bodyLayout->addWidget(compose);
     attachmentTray = new QWidget(body);
     attachmentTray->setObjectName("codexAttachments");
@@ -928,6 +912,8 @@ QJsonObject Codex::state() const {
 }
 
 bool Codex::eventFilter(QObject *watched, QEvent *event) {
+    if (event->type() == QEvent::Resize && watched == chat->viewport() && !choices.isEmpty())
+        QTimer::singleShot(0, this, &Codex::positionChoices);
     if (watched != compose || event->type() != QEvent::KeyPress)
         return QWidget::eventFilter(watched, event);
     auto *key = static_cast<QKeyEvent *>(event);
@@ -2237,6 +2223,27 @@ void Codex::insertQuote(const QString &excerpt) {
     compose->ensureCursorVisible();
 }
 
+static QStringList takeChoices(QString &message) {
+    static const QRegularExpression option(R"(^\s*(?:\d+[.)]|[-*•])\s+(.+)$)");
+    auto lines = message.trimmed().split('\n');
+    QStringList answers;
+    while (!lines.isEmpty()) {
+        auto line = lines.last().trimmed();
+        auto match = option.match(line);
+        if (!line.isEmpty() && !match.hasMatch()) {
+            if (answers.size() < 2 || !line.remove("**").endsWith('?')) return {};
+            message = lines.join('\n').trimmed();
+            return answers;
+        }
+        if (!line.isEmpty()) {
+            if (answers.size() >= 8) return {};
+            answers.prepend(match.captured(1).trimmed());
+        }
+        lines.removeLast();
+    }
+    return {};
+}
+
 void Codex::render() {
     auto *scroll = chat->verticalScrollBar();
     const int position = scroll->value();
@@ -2246,9 +2253,13 @@ void Codex::render() {
     const CodexLinks::ImageRenderer preview = [this, &shownImages](const QUrl &url, const QString &label) {
         return shownImages.contains(url) ? QString{} : chat->imageHtml(url, label);
     };
-    const auto put = [this, &html, &preview, &shownImages](const QJsonObject &item, qsizetype index) {
+    QStringList answers;
+    const auto put = [this, &html, &preview, &shownImages, &answers](const QJsonObject &item, qsizetype index) {
         const auto role = text(item, "role");
-        const auto message = text(item, "text");
+        auto message = text(item, "text");
+        const auto last = currentText.isEmpty() ? transcript.size()-1 : transcript.size();
+        if (index == last && mode != Mode::History && role == "Кодекс" && !item["generatedImage"].toBool())
+            answers = takeChoices(message);
         if (role == "Вы")
             shownImages.clear();
         auto heading = role.toHtmlEscaped();
@@ -2292,7 +2303,7 @@ void Codex::render() {
     const auto selected = selection.selectedText();
     chat->setExtraSelections({});
     chat->setHtml(html);
-    if (!running) refreshChoices();
+    showChoices(answers);
     if (!selected.isEmpty() && qMax(anchor,end) < chat->document()->characterCount()) {
         QTextCursor restored(chat->document());
         restored.setPosition(anchor);
@@ -2306,32 +2317,75 @@ void Codex::render() {
     emit stateChanged();
 }
 
-void Codex::refreshChoices() {
-    if (!choices) return;
-    choices->hide();
-    choices->clear();
-    chosenReply.clear();
-    if (running || transcript.isEmpty()) return;
-    const auto last = transcript.last().toObject();
-    if (text(last, "role") != "Кодекс") return;
-    const auto lines = text(last, "text").trimmed().split('\n', Qt::SkipEmptyParts);
-    static const QRegularExpression option(R"(^\s*(?:\d+[.)]|[-*•])\s+(.+)$)");
-    QStringList answers;
-    for (auto i = lines.size(); i > 0; --i) {
-        auto line = lines[i - 1].trimmed();
-        if (line.isEmpty()) continue;
-        auto match = option.match(line);
-        if (!match.hasMatch()) {
-            line.remove("**");
-            if (!line.endsWith('?') || answers.size() < 2) return;
-            choices->addItems(answers);
-            choices->setFixedHeight(qMin(4, int(answers.size())) * (fontMetrics().height() + 14) + 6);
-            choices->show();
-            return;
+void Codex::showChoices(const QStringList &answers) {
+    QStringList previous;
+    for (auto *button : choices) previous.append(button->accessibleName());
+    if (previous != answers) {
+        chosenReply.clear();
+        for (auto *button : std::exchange(choices, {})) {
+            button->hide();
+            button->deleteLater();
         }
-        auto label = match.captured(1).trimmed();
-        if (label.isEmpty() || answers.size() >= 8) return;
-        answers.prepend(label);
+        for (const auto &answer : answers) {
+            auto *button = new QPushButton(chat->viewport());
+            button->setObjectName("codexChoice");
+            button->setAccessibleName(answer);
+            button->setCheckable(true);
+            button->setCursor(Qt::PointingHandCursor);
+            auto *label = new QLabel(button);
+            label->setTextFormat(Qt::PlainText);
+            label->setText(QString::number(choices.size()+1) + ".  " + answer);
+            label->setWordWrap(true);
+            label->setAttribute(Qt::WA_TransparentForMouseEvents);
+            choices.append(button);
+            connect(button, &QPushButton::clicked, this, [this, button, answer] {
+                if (running || compose->isReadOnly()) return;
+                for (auto *other : choices) other->setChecked(other == button);
+                const auto draft = compose->toPlainText();
+                auto cursor = compose->textCursor();
+                cursor.movePosition(QTextCursor::Start);
+                if (!chosenReply.isEmpty() && (draft == chosenReply || draft.startsWith(chosenReply + "\n")))
+                    cursor.setPosition(qMin(draft.size(), chosenReply.size()+1), QTextCursor::KeepAnchor);
+                cursor.insertText(answer + "\n");
+                chosenReply = answer;
+                cursor.movePosition(QTextCursor::End);
+                compose->setTextCursor(cursor);
+                compose->setFocus();
+            });
+            button->show();
+        }
+    }
+    for (auto *button : choices) button->setEnabled(!running);
+    positionChoices();
+}
+
+// Reserve space after the last block so native buttons scroll with the question.
+void Codex::positionChoices() {
+    if (positioningChoices) return;
+    QScopedValueRollback<bool> guard(positioningChoices, true);
+    auto *doc = chat->document();
+    const int width = qMax(48, qMin(660, chat->viewport()->width()-16));
+    int offset = 8;
+    for (auto *button : choices) {
+        auto *label = button->findChild<QLabel *>();
+        const int height = qMax(36, label->heightForWidth(width-28)+16);
+        label->setGeometry(14, 4, width-28, height-8);
+        button->resize(width, height);
+        offset += height+6;
+    }
+    auto *frame = doc->rootFrame();
+    auto format = frame->frameFormat();
+    const auto margin = choices.isEmpty() ? doc->documentMargin() : offset;
+    if (format.bottomMargin() != margin) {
+        format.setBottomMargin(margin);
+        frame->setFrameFormat(format);
+    }
+    if (choices.isEmpty()) return;
+    int y = qRound(doc->documentLayout()->blockBoundingRect(doc->lastBlock()).bottom())
+            - chat->verticalScrollBar()->value() + 8;
+    for (auto *button : choices) {
+        button->move(8, y);
+        y += button->height()+6;
     }
 }
 
@@ -2343,7 +2397,7 @@ void Codex::setRunning(bool active) {
     if (running == active)
         return;
     running = active;
-    refreshChoices();
+    for (auto *button : choices) button->setEnabled(!running);
     emit respondingChanged(active);
 }
 

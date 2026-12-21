@@ -240,6 +240,7 @@ void apply(const Theme &colors) {
         QListWidget::item:hover, QToolButton:hover, QPushButton:hover { background: %3; }
         QToolButton, QPushButton { border: 1px solid %4; background: %5;
             border-radius: %8px; padding: 5px 8px; }
+        QPushButton#codexChoice:checked { border: 2px solid %6; background: %3; }
         QToolButton:pressed, QPushButton:pressed { background: %6; color: %7; }
         QToolButton:disabled, QPushButton:disabled { color: %2; }
         QToolButton#qt_toolbar_ext_button { padding: 0; border: 0; }

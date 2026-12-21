@@ -592,15 +592,30 @@ private slots:
         Codex chat(root.path(),{{"messages",messages},{"draft","За март"}});
         chat.resize(880,650);
         chat.show();
-        auto *list=chat.findChild<QListWidget*>("codexChoices");
+        auto *view=chat.findChild<QTextBrowser*>("codexTranscript");
         auto *input=chat.findChild<QPlainTextEdit*>("codexInput");
-        QVERIFY(list && input && list->isVisible());
-        QCOMPARE(list->count(),2);
-        for (int i=0;i<2;++i)
-            QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,list->visualItemRect(list->item(i)).center());
+        QVERIFY(view && input);
+        auto buttons=view->viewport()->findChildren<QPushButton*>("codexChoice");
+        QCOMPARE(buttons.size(),2);
+        QVERIFY(!view->toPlainText().contains("CSV"));
+        QTRY_VERIFY(buttons.first()->y() > view->cursorRect(view->document()->find("Формат")).bottom());
+        for (auto *button : buttons) {
+            QVERIFY(button->isVisible());
+            QVERIFY(view->viewport()->rect().contains(button->geometry()));
+            QTest::mouseClick(button,Qt::LeftButton);
+        }
         QCOMPARE(input->toPlainText(),"CSV\nЗа март");
+        QVERIFY(buttons.last()->isChecked() && !buttons.first()->isChecked());
+        view->setFixedHeight(90);
+        auto *scroll=view->verticalScrollBar();
+        QTRY_VERIFY(scroll->maximum()>0);
+        scroll->setValue(0);
+        const int before=buttons.first()->y();
+        scroll->setValue(scroll->maximum());
+        QCOMPARE(buttons.first()->y(),before-scroll->maximum());
+        QVERIFY(view->viewport()->rect().contains(buttons.last()->geometry()));
         Codex normal(root.path(),{{"messages",QJsonArray{QJsonObject{{"role","Кодекс"},{"text","Шаги\n1. A\n2. B"}}}}});
-        QVERIFY(normal.findChild<QListWidget*>("codexChoices")->isHidden());
+        QVERIFY(!normal.findChild<QPushButton*>("codexChoice"));
     }
 
     void codexQuestionForm() {
