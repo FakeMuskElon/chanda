@@ -256,8 +256,6 @@ Browser::Browser(Window *owner, const QString &path, const QJsonObject &saved, c
     view->verticalHeader()->hide();
     view->verticalHeader()->setDefaultSectionSize(29);
     model = new EntryModel(view);
-    model->file = style()->standardIcon(QStyle::SP_FileIcon);
-    model->folder = style()->standardIcon(QStyle::SP_DirIcon);
     model->archive = style()->standardIcon(QStyle::SP_DriveHDIcon);
     sort = new EntrySort(view);
     sort->setSourceModel(model);
@@ -876,6 +874,9 @@ void Browser::rebuildToolbar() {
 }
 
 void Browser::updateToolbarIcons() {
+    model->folder = Appearance::entryIcon(true);
+    model->file = Appearance::entryIcon(false);
+    view->viewport()->update();
     for (auto *action : toolbar->actions())
         if (action->data().isValid())
             action->setIcon(Appearance::icon(static_cast<Appearance::Icon>(action->data().toInt())));
