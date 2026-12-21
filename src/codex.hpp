@@ -82,6 +82,12 @@ private:
     void sendNext();
     void acceptQueued();
     void clearDraft();
+    void setReply(const QString &excerpt);
+    QString replyText;
+    QWidget *replyBar = nullptr;
+    QLabel *replyPreview = nullptr;
+    QTimer *holdMessage = nullptr;
+    QPoint holdPoint;
     void recordPrompt(const QString &message, const QString &shown);
     void login();
     void stop();

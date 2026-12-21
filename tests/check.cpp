@@ -655,6 +655,54 @@ private slots:
         QCOMPARE(answers["title"].toObject()["answers"].toArray(),QJsonArray{"Итоги"});
     }
 
+    void codexMessageReply() {
+        QTemporaryDir root;
+        QDir folder(root.filePath("followup-fixture"));
+        QVERIFY(folder.mkpath("."));
+        qputenv("LISTVA_CODEX_EXE", QApplication::applicationFilePath().toUtf8());
+        const auto cleanup=qScopeGuard([] { qunsetenv("LISTVA_CODEX_EXE"); });
+        const QString original="Первый пункт\nВторой пункт";
+        const QJsonArray history{QJsonObject{{"role","Кодекс"},{"text",original}}};
+        Codex chat(folder.path(),{{"messages",history},{"draft","Подробнее"}});
+        chat.resize(980,600);
+        chat.show();
+        chat.activate();
+        QTRY_COMPARE(chat.currentStatus(),"Codex готов.");
+        auto *view=chat.findChild<QTextBrowser*>("codexTranscript");
+        auto *input=chat.findChild<QPlainTextEdit*>("codexInput");
+        auto *cancel=chat.findChild<QToolButton*>("cancelCodexReply");
+        QVERIFY(view && input && cancel);
+        auto part=view->document()->find("Второй");
+        view->setTextCursor(part);
+        QVERIFY(triggerContextAction(view,view->cursorRect(part).center(),"Ответить"));
+        QCOMPARE(chat.state()["replyText"].toString(),"Второй");
+        QVERIFY(cancel->isVisible());
+        cancel->click();
+        QVERIFY(!cancel->isVisible());
+        QCOMPARE(input->toPlainText(),"Подробнее");
+        auto point=view->cursorRect(view->document()->find("Первый")).center();
+        QTimer poll;
+        connect(&poll,&QTimer::timeout,view,[] {
+            if (auto *menu=qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
+                for (auto *action:menu->actions())
+                    if (action->text()=="Ответить") { action->trigger(); break; }
+                menu->close();
+            }
+        });
+        poll.start(30);
+        QTest::mousePress(view->viewport(),Qt::LeftButton,Qt::NoModifier,point);
+        QTRY_COMPARE_WITH_TIMEOUT(chat.state()["replyText"].toString(),original,2000);
+        QTest::mouseRelease(view->viewport(),Qt::LeftButton,Qt::NoModifier,point);
+        poll.stop();
+        QCOMPARE(input->toPlainText(),"Подробнее");
+        QTest::keyClick(input,Qt::Key_Return);
+        const auto calls=folder.filePath("calls.json");
+        QTRY_VERIFY(!get(calls).isEmpty());
+        QCOMPARE(QJsonDocument::fromJson(get(calls)).array().first().toString(),
+                 "turn/start > Кодекс:\n> Первый пункт\n> Второй пункт\n\nПодробнее");
+        QVERIFY(!chat.state().contains("replyText"));
+    }
+
     void codexQuotes() {
         const QJsonArray history{QJsonObject{{"role","Вы"},{"text","Мой вопрос"}},
             QJsonObject{{"role","Кодекс"},{"text","Первый пункт\n\nКакой формат нужен?\nКакой срок?"}}};

@@ -18,6 +18,8 @@
 #include <QInputDialog>
 #include <QMimeData>
 #include <QMenu>
+#include <QApplication>
+#include <QMouseEvent>
 #include <QPixmap>
 #include <QTemporaryDir>
 #include <QToolButton>
@@ -488,6 +490,26 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
                 if (index >= 0)
                     break;
             }
+            if (!reading && !compose->isReadOnly() && index >= 0) {
+                QString excerpt;
+                if (index == transcript.size()) {
+                    excerpt = currentText;
+                } else if (index < transcript.size()) {
+                    const auto entry = transcript.at(index).toObject();
+                    if (entry["role"] == "Кодекс" && !entry["generatedImage"].toBool())
+                        excerpt = text(entry, "text");
+                }
+                if (inside && !quote.isEmpty()) excerpt = quote;
+                if (!excerpt.trimmed().isEmpty()) {
+                    auto *answer = new QAction("Ответить", menu.get());
+                    menu->insertAction(menu->actions().value(0), answer);
+                    connect(answer, &QAction::triggered, this, [this, excerpt] {
+                        setReply(excerpt);
+                        compose->setFocus();
+                        emit stateChanged();
+                    });
+                }
+            }
             if (pins && !reading && index >= 0 && index < transcript.size() && transcript.at(index).toObject()["role"] == "Кодекс") {
                 menu->addSeparator();
                 if (mailTask) {
@@ -644,6 +666,37 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
         compose->setPlaceholderText("Например: собери письма от поставщика за неделю и выпиши сроки, решения и открытые вопросы");
     compose->setPlainText(text(saved, "draft"));
     compose->installEventFilter(this);
+    replyBar = new QWidget(body);
+    replyBar->setObjectName("codexReplyBar");
+    auto *replyLayout = new QHBoxLayout(replyBar);
+    replyLayout->setContentsMargins(6, 3, 6, 3);
+    replyLayout->addWidget(new QLabel("↩  Ответ Кодексу", replyBar));
+    replyPreview = new QLabel(replyBar);
+    replyPreview->setTextFormat(Qt::PlainText);
+    replyPreview->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    replyPreview->setWordWrap(true);
+    replyPreview->setMaximumHeight(replyPreview->fontMetrics().lineSpacing()*2 + 4);
+    replyLayout->addWidget(replyPreview, 1);
+    auto *cancelReply = new QToolButton(replyBar);
+    cancelReply->setObjectName("cancelCodexReply");
+    cancelReply->setText("×");
+    cancelReply->setToolTip("Убрать цитату");
+    cancelReply->setAccessibleName("Убрать цитату");
+    replyLayout->addWidget(cancelReply);
+    connect(cancelReply, &QToolButton::clicked, this, [this] {
+        setReply({});
+        compose->setFocus();
+        emit stateChanged();
+    });
+    bodyLayout->addWidget(replyBar);
+    setReply(text(saved, "replyText"));
+    holdMessage = new QTimer(this);
+    holdMessage->setSingleShot(true);
+    holdMessage->setInterval(550);
+    connect(holdMessage, &QTimer::timeout, this, [this] {
+        if (chat->isVisible() && !reading)
+            chat->customContextMenuRequested(holdPoint);
+    });
     chat->viewport()->installEventFilter(this);
     connect(chat->verticalScrollBar(), &QScrollBar::valueChanged, this, &Codex::positionChoices);
     bodyLayout->addWidget(compose);
@@ -901,6 +954,7 @@ QJsonObject Codex::state() const {
         {"pinsVisible", pins && pins->isVisibleTo(panes)},
         {"localPins", pins ? pins->localState() : QJsonObject{}},
         {"treeWidth", panes->widget(0)->isHidden() ? treeWidth : panes->sizes().value(0, treeWidth)}};
+    if (!replyText.isEmpty()) result["replyText"] = replyText;
     if (mailTask)
         result["mailTask"] = true;
     if (sourceConversation)
@@ -912,6 +966,34 @@ QJsonObject Codex::state() const {
 }
 
 bool Codex::eventFilter(QObject *watched, QEvent *event) {
+    if (holdMessage && mode != Mode::History && watched == chat->viewport()) {
+        switch (event->type()) {
+        case QEvent::MouseButtonPress: {
+            auto *mouse = static_cast<QMouseEvent *>(event);
+            holdPoint = mouse->position().toPoint();
+            if (mouse->button() == Qt::LeftButton && chat->anchorAt(holdPoint).isEmpty()
+                    && chat->document()->documentLayout()->hitTest(
+                        holdPoint + QPoint(chat->horizontalScrollBar()->value(), chat->verticalScrollBar()->value()),
+                        Qt::ExactHit) >= 0)
+                holdMessage->start();
+            break;
+        }
+        case QEvent::MouseMove:
+            if ((static_cast<QMouseEvent *>(event)->position().toPoint()-holdPoint).manhattanLength()
+                    >= QApplication::startDragDistance())
+                holdMessage->stop();
+            break;
+        case QEvent::MouseButtonRelease:
+        case QEvent::MouseButtonDblClick:
+        case QEvent::Wheel:
+        case QEvent::Leave:
+        case QEvent::Hide:
+        case QEvent::ContextMenu:
+            holdMessage->stop();
+            break;
+        default: break;
+        }
+    }
     if (event->type() == QEvent::Resize && watched == chat->viewport() && !choices.isEmpty())
         QTimer::singleShot(0, this, &Codex::positionChoices);
     if (watched != compose || event->type() != QEvent::KeyPress)
@@ -1184,10 +1266,12 @@ void Codex::updateAttachments() {
 
 void Codex::prepareDraft(const QString &prompt) {
     if (!prompt.isEmpty() && compose->toPlainText() != prompt) {
-        if (compose->toPlainText().trimmed().isEmpty() ||
+        if ((compose->toPlainText().trimmed().isEmpty() && replyText.isEmpty()) ||
             QMessageBox::question(this, "Задача по письму", "Заменить текущий черновик новым запросом?",
-                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes)
+                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes) {
+            setReply({});
             compose->setPlainText(prompt);
+        }
     }
     compose->setFocus();
 }
@@ -1237,9 +1321,11 @@ bool Codex::canSubmit() const {
 void Codex::send(bool clarify) {
     if (!canSubmit())
         return;
-    const auto message = compose->toPlainText();
+    auto message = compose->toPlainText();
     if (message.trimmed().isEmpty() && attachments.isEmpty())
         return;
+    if (!replyText.isEmpty())
+        message.prepend("> Кодекс:\n> " + QString(replyText).replace("\n", "\n> ") + "\n\n");
     if (clarify) {
         if (steerButton->isEnabled() && running)
             steer(message);
@@ -1253,7 +1339,17 @@ void Codex::send(bool clarify) {
     }
 }
 
+void Codex::setReply(const QString &excerpt) {
+    replyText = excerpt.trimmed();
+    auto preview = replyText.simplified();
+    if (preview.size() > 140) preview = preview.left(139) + "…";
+    replyPreview->setText(preview);
+    replyPreview->setToolTip(replyText.left(1000).toHtmlEscaped());
+    replyBar->setVisible(!replyText.isEmpty());
+}
+
 void Codex::clearDraft() {
+    setReply({});
     compose->clear();
     attachments.clear();
     updateAttachments();
@@ -2263,7 +2359,7 @@ void Codex::render() {
         if (role == "Вы")
             shownImages.clear();
         auto heading = role.toHtmlEscaped();
-        if (pins)
+        if (mode != Mode::History)
             heading = "<a name='message-" + QString::number(index) + "'>" + heading + "</a>";
         QString body;
         if (item["generatedImage"].toBool()) {
@@ -2414,6 +2510,7 @@ void Codex::updateControls() {
     steerButton->setVisible(running);
     steerButton->setEnabled(canSend && running && !stopping && !turn.isEmpty());
     compose->setReadOnly(steering);
+    replyBar->setEnabled(!steering);
     attachmentTray->setEnabled(!steering);
     queueButton->setVisible(!queue.isEmpty());
     queueButton->setText((running ? QString("В очереди: %1") : QString("Очередь на паузе: %1")).arg(queue.size()));
