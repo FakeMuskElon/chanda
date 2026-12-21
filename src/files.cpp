@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <QSet>
 #include <QStandardPaths>
+#include <QStorageInfo>
 #include <QStringDecoder>
 #include <QBuffer>
 #include <QTimeZone>
@@ -51,6 +52,22 @@ const QList<QPair<QString, QStringList>> types = {
     {"Программы", {"exe", "msi", "appimage", "dmg", "deb", "rpm"}}
 };
 
+size_t zipRead(void *device, mz_uint64 offset, void *data, size_t count) {
+    auto *input = static_cast<QFile *>(device);
+    if (!input->seek(static_cast<qint64>(offset)))
+        return 0;
+    const auto read = input->read(static_cast<char *>(data), static_cast<qint64>(count));
+    return read < 0 ? 0 : static_cast<size_t>(read);
+}
+
+size_t zipWrite(void *device, mz_uint64 offset, const void *data, size_t count) {
+    auto *output = static_cast<QIODevice *>(device);
+    if (output->pos() != static_cast<qint64>(offset))
+        return 0;
+    const auto written = output->write(static_cast<const char *>(data), static_cast<qint64>(count));
+    return written < 0 ? 0 : static_cast<size_t>(written);
+}
+
 struct Zip {
     QFile file;
     mz_zip_archive reader{};
@@ -60,13 +77,7 @@ struct Zip {
         if (!file.open(QIODevice::ReadOnly))
             return;
         reader.m_pIO_opaque = &file;
-        reader.m_pRead = [](void *device, mz_uint64 offset, void *data, size_t count) -> size_t {
-            auto *input = static_cast<QFile *>(device);
-            if (!input->seek(static_cast<qint64>(offset)))
-                return 0;
-            const auto read = input->read(static_cast<char *>(data), static_cast<qint64>(count));
-            return read < 0 ? 0 : static_cast<size_t>(read);
-        };
+        reader.m_pRead = zipRead;
         open = mz_zip_reader_init(&reader, file.size(), 0);
     }
 
@@ -245,12 +256,7 @@ QByteArray archiveWrite(const Location &where, const Entry &entry, QIODevice &ou
     name.replace('\\', '/');
     if (name != entry.path)
         return "Содержимое архива изменилось.";
-    const bool success = mz_zip_reader_extract_to_callback(&zip.reader, entry.zipIndex,
-        [](void *device, mz_uint64, const void *data, size_t count) -> size_t {
-            const auto written = static_cast<QIODevice *>(device)->write(
-                static_cast<const char *>(data), static_cast<qint64>(count));
-            return written < 0 ? 0 : static_cast<size_t>(written);
-        }, &output, 0);
+    const bool success = mz_zip_reader_extract_to_callback(&zip.reader, entry.zipIndex, zipWrite, &output, 0);
     return success ? QByteArray{} : QByteArray("Ошибка распаковки ZIP.");
 }
 
@@ -266,6 +272,49 @@ QImage scaledImage(QImageReader &reader) {
 bool exists(const QString &path) {
     const QFileInfo info(path);
     return info.exists() || info.isSymLink();
+}
+
+QString addToZip(mz_zip_archive &writer, const QFileInfo &info, const QString &name, QSet<QString> &added) {
+    namespace fs = std::filesystem;
+    if (!safeZipPath(name) || name.contains('\\'))
+        return "Недопустимый путь в ZIP: " + name;
+    // A recursive search can select both a directory and some of its children.
+    if (added.contains(name))
+        return {};
+    added.insert(name);
+    const auto path = info.filesystemAbsoluteFilePath();
+    std::error_code ec;
+    const auto status = fs::symlink_status(path, ec);
+    if (ec)
+        return name + " · " + QString::fromLocal8Bit(ec.message());
+    if (fs::is_symlink(status) || info.isJunction())
+        return "Архивирование ссылок не поддерживается: " + name;
+    if (fs::is_directory(status)) {
+        const auto directory = name + '/';
+        if (!mz_zip_writer_add_mem(&writer, directory.toUtf8().constData(), nullptr, 0, 0))
+            return "Не удалось добавить папку в ZIP: " + name;
+        fs::directory_iterator it(path, ec), end;
+        while (!ec && it != end) {
+            const QFileInfo child(it->path());
+            const auto error = addToZip(writer, child, directory + child.fileName(), added);
+            if (!error.isEmpty())
+                return error;
+            it.increment(ec);
+        }
+        return ec ? name + " · " + QString::fromLocal8Bit(ec.message()) : QString{};
+    }
+    if (!fs::is_regular_file(status))
+        return "Неподдерживаемый тип файла: " + name;
+    QFile input(info.absoluteFilePath());
+    if (!input.open(QIODevice::ReadOnly))
+        return name + " · " + input.errorString();
+    const auto bytes = input.size();
+    const auto modified = static_cast<MZ_TIME_T>(info.lastModified().toSecsSinceEpoch());
+    if (bytes < 0 || !mz_zip_writer_add_read_buf_callback(&writer, name.toUtf8().constData(), zipRead,
+            &input, bytes, &modified, nullptr, 0, MZ_DEFAULT_COMPRESSION, nullptr, 0, nullptr, 0) ||
+        input.error() != QFileDevice::NoError || input.pos() != bytes || input.size() != bytes)
+        return "Не удалось добавить файл в ZIP: " + name;
+    return {};
 }
 
 QString copyTree(const QString &source, const QString &target) {
@@ -365,6 +414,25 @@ Listing listWindows(const QString &root, const QString &query, bool deep, bool h
 }
 #endif
 } // namespace
+
+bool validName(const QString &part) {
+    if (part.isEmpty() || part == "." || part == ".." || part.contains('/') || part.contains(QChar::Null))
+        return false;
+#ifdef Q_OS_WIN
+    static const QRegularExpression reserved(
+        QStringLiteral(R"(^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³])(?:\.|$))"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (part.endsWith('.') || part.endsWith(' ') || reserved.match(part).hasMatch())
+        return false;
+    for (const auto ch : part)
+        if (ch.unicode() < 32)
+            return false;
+    for (QChar ch : QStringLiteral("\\:*?\"<>|"))
+        if (part.contains(ch))
+            return false;
+#endif
+    return true;
+}
 
 QString category(const Entry &entry) {
     if (entry.directory)
@@ -561,6 +629,96 @@ QString extract(const Location &where, const Entry &entry, const QString &destin
     if (!error.isEmpty())
         return QString::fromUtf8(error);
     return file.commit() ? QString{} : file.errorString();
+}
+
+QString createZip(const QStringList &paths, const QString &destination) {
+    if (paths.isEmpty())
+        return "Выберите файлы или папки для архивации.";
+    if (exists(destination))
+        return "Имя уже занято: " + destination;
+    const auto parent = QFileInfo(destination).absoluteDir();
+    QTemporaryDir staging(parent.filePath(".chanda-zip-XXXXXX"));
+    if (!staging.isValid())
+        return staging.errorString();
+    QFile output(staging.filePath("archive.zip"));
+    if (!output.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+        return output.errorString();
+    mz_zip_archive writer{};
+    writer.m_pIO_opaque = static_cast<QIODevice *>(&output);
+    writer.m_pWrite = zipWrite;
+    if (!mz_zip_writer_init(&writer, 0))
+        return "Не удалось создать ZIP.";
+    const auto cleanup = qScopeGuard([&writer] { mz_zip_writer_end(&writer); });
+    QSet<QString> added;
+    for (const auto &path : paths) {
+        const QFileInfo info(path);
+        const auto relative = parent.relativeFilePath(info.absoluteFilePath());
+        if (!safeZipPath(relative))
+            return "Выбранный объект находится вне папки архива: " + path;
+        const auto error = addToZip(writer, info, relative, added);
+        if (!error.isEmpty())
+            return error;
+    }
+    if (!mz_zip_writer_finalize_archive(&writer) || !output.flush())
+        return "Не удалось завершить запись ZIP. Проверьте свободное место.";
+    output.close();
+    return output.rename(destination) ? QString{} : output.errorString();
+}
+
+QString unpackZip(const QString &archive, const QString &destination) {
+    if (exists(destination))
+        return "Имя уже занято: " + destination;
+    Zip zip(archive);
+    if (!zip.open)
+        return "Не удалось открыть ZIP: " + archive;
+    // Publish the directory only after every member has passed validation and CRC checks.
+    QTemporaryDir staging(QFileInfo(destination).absoluteDir().filePath(".chanda-unzip-XXXXXX"));
+    if (!staging.isValid())
+        return staging.errorString();
+    auto available = QStorageInfo(staging.path()).bytesAvailable();
+    const auto count = mz_zip_reader_get_num_files(&zip.reader);
+    for (mz_uint i = 0; i < count; ++i) {
+        mz_zip_archive_file_stat stat{};
+        if (!mz_zip_reader_file_stat(&zip.reader, i, &stat))
+            return "Не удалось прочитать содержимое ZIP.";
+        auto name = zip.name(i);
+        name.replace('\\', '/');
+        const bool directory = name.endsWith('/') || stat.m_is_directory;
+        while (name.startsWith("./"))
+            name.remove(0, 2);
+        if (directory && name.isEmpty())
+            continue;
+        if (name.endsWith('/'))
+            name.chop(1);
+        const auto parts = name.split('/');
+        if (!safeZipPath(name) || !std::all_of(parts.cbegin(), parts.cend(), validName) ||
+            ((stat.m_external_attr >> 16) & 0170000) == 0120000)
+            return "Небезопасный путь или ссылка в ZIP: " + name;
+        const auto path = staging.filePath(name);
+        if (!QDir().mkpath(directory ? path : QFileInfo(path).absolutePath()))
+            return "Не удалось создать папку для " + name;
+        if (directory)
+            continue;
+        if (!stat.m_is_supported)
+            return "Шифрование или метод сжатия не поддерживается: " + name;
+        if (available >= 0) {
+            if (stat.m_uncomp_size > static_cast<mz_uint64>(available))
+                return "Недостаточно места для распаковки ZIP.";
+            available -= static_cast<qint64>(stat.m_uncomp_size);
+        }
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+            return name + " · " + file.errorString();
+        if (!mz_zip_reader_extract_to_callback(&zip.reader, i, zipWrite, static_cast<QIODevice *>(&file), 0) ||
+            !file.flush() || static_cast<mz_uint64>(file.pos()) != stat.m_uncomp_size)
+            return "Не удалось распаковать файл: " + name;
+        if (stat.m_time > 0)
+            file.setFileTime(QDateTime::fromSecsSinceEpoch(stat.m_time), QFileDevice::FileModificationTime);
+    }
+    if (!QDir().rename(staging.path(), destination))
+        return "Не удалось сохранить распакованную папку: " + destination;
+    staging.setAutoRemove(false);
+    return {};
 }
 
 QString collisionFree(const QString &path) {

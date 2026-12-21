@@ -1,6 +1,7 @@
 #pragma once
 
 #include "codex_source.hpp"
+#include "mail_search.hpp"
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -22,6 +23,7 @@ class QLabel;
 class QPlainTextEdit;
 class QPushButton;
 class QSplitter;
+class QTextCursor;
 class CodexTranscript;
 class QToolButton;
 class CodexHistory;
@@ -36,6 +38,11 @@ public:
     ~Codex() override;
     static QString executable();
     void setSource(CodexSource source);
+    std::function<MailSearch::Session()> mailbox;
+    bool hasSource() const { return pendingSource.has_value(); }
+    void prepareDraft(const QString &prompt);
+    void setMailFiles(const QStringList &names);
+    bool isMailTask() const { return mailTask; }
     QString folder() const { return directory; }
     QString threadId() const { return thread; }
     bool readingHistory() const { return reading; }
@@ -54,6 +61,7 @@ signals:
     void linkRequested(const QUrl &url, bool reveal);
     void openConversation(const QString &folder, const QString &thread);
     void conversationRenamed(const QString &id, const QString &name);
+    void emailAnswer(const QString &body);
     void threadIdentified();
     void respondingChanged(bool active);
     void promptEdited();
@@ -75,6 +83,12 @@ private:
     void sendNext();
     void acceptQueued();
     void clearDraft();
+    void setReply(const QString &excerpt);
+    QString replyText;
+    QWidget *replyBar = nullptr;
+    QLabel *replyPreview = nullptr;
+    QTimer *holdMessage = nullptr;
+    QPoint holdPoint;
     void recordPrompt(const QString &message, const QString &shown);
     void login();
     void stop();
@@ -91,6 +105,7 @@ private:
     void finishHistory(const QString &message);
     void jumpToPin(const QJsonObject &pin);
     void saveContextNote(const QString &excerpt);
+    void showFolderContext(const QString &excerpt);
     void restoreMessages(const QJsonArray &turns);
     bool attachImages(const QMimeData &data);
     void addImage(QImage image);
@@ -105,6 +120,13 @@ private:
     void addReply(const QString &message, const QString &itemId);
     bool addOutputImages(const QJsonObject &item);
     void render();
+    void showChoices(const QStringList &answers);
+    void positionChoices();
+    QList<QPushButton *> choices;
+    bool positioningChoices = false;
+    QString chosenReply;
+    QString quoteText(QTextCursor cursor) const;
+    void insertQuote(const QString &excerpt);
     void setRunning(bool active);
     void updateControls();
     void checkAccount();
@@ -149,7 +171,10 @@ private:
     QWidget *sourceBar = nullptr;
     QLabel *sourceCaption = nullptr;
     QToolButton *removeSource = nullptr;
-    bool sourceConversation = false;
+    QToolButton *mailFilesButton = nullptr;
+    QStringList mailFiles;
+    QJsonArray withMailFiles(QJsonArray input) const;
+    bool sourceConversation = false, mailTask = false;
     std::unique_ptr<QTemporaryDir> imageFiles;
     QPlainTextEdit *compose = nullptr, *activity = nullptr;
     QLabel *status = nullptr;

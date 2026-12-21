@@ -60,6 +60,8 @@ private:
     void paste();
     void transfer(const QStringList &paths, const QString &target, bool move, bool localClipboard = false);
     void extract();
+    void createZip(const QList<Files::Entry> &items);
+    void runZip(const QStringList &paths, const QString &destination, bool unpack);
     void showTerminal(const QString &path);
     void shortcuts();
 
