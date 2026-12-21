@@ -6,6 +6,8 @@
 namespace MailTask {
 QDir root();
 QDir folder(const MailMessage &letter);
+QString attachmentName(const MailAttachment &part);
+QStringList availableFiles(const QDir &dir);
 bool create(const MailMessage &letter, QString &error);
 MailMessage read(const QDir &dir);
 QJsonObject state(const QDir &dir, QString &error);

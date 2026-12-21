@@ -3,6 +3,7 @@
 #include "files.hpp"
 #include <QJsonDocument>
 #include <QSaveFile>
+#include <QRegularExpression>
 
 namespace {
 bool writeJson(const QString &path, const QJsonObject &object, QString &error) {
@@ -31,6 +32,25 @@ QDir MailTask::folder(const MailMessage &letter) {
     return QDir(root().filePath(letter.id()));
 }
 
+QString MailTask::attachmentName(const MailAttachment &part) {
+    return QString::number(part.number) + "_" + part.name;
+}
+
+QStringList MailTask::availableFiles(const QDir &dir) {
+    const QDir output(dir.filePath("attachments"));
+    const QFileInfo target(output.absolutePath());
+    if (!inside(dir) || !output.exists() || target.isSymLink() || target.isJunction() ||
+        dir.relativeFilePath(output.canonicalPath()) != "attachments") return {};
+    QStringList names;
+    static const QRegularExpression numbered(R"(^[0-9]+_.+)");
+    for (const auto &file : output.entryInfoList(QDir::Files | QDir::NoSymLinks | QDir::Readable)) {
+        const auto name = file.fileName();
+        if (numbered.match(name).hasMatch() && Files::validName(name) && !file.isJunction())
+            names.append(name);
+    }
+    return names;
+}
+
 bool MailTask::create(const MailMessage &letter, QString &error) {
     const auto dir = folder(letter);
     if (letter.body.isEmpty() || QFileInfo(root().absolutePath()).isSymLink() ||
@@ -56,7 +76,7 @@ bool MailTask::create(const MailMessage &letter, QString &error) {
         return false;
     }
     for (const auto &part : letter.attachments) {
-        const auto name = QString::number(part.number) + "_" + part.name;
+        const auto name = attachmentName(part);
         const QFileInfo dest(output.filePath(name));
         if (!Files::validName(name) || dest.isSymLink() || dest.isJunction()) {
             error = "Недопустимый путь вложения.";

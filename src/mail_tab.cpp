@@ -273,7 +273,7 @@ MailTab::MailTab(QWidget *parent) : QWidget(parent), imap(new ImapClient(this)) 
     attachmentPanel = new QWidget(right);
     auto *panel = new QGridLayout(attachmentPanel);
     panel->setContentsMargins(0,0,0,0);
-    panel->addWidget(new QLabel("Вложения · отметьте файлы для задачи"),0,0,1,2);
+    panel->addWidget(new QLabel("Вложения · отмеченные файлы будут доступны ИИ"),0,0,1,2);
     attachments = new QListWidget(attachmentPanel);
     attachments->setObjectName("mailAttachments");
     attachments->setMaximumHeight(96);
@@ -1086,8 +1086,8 @@ void MailTab::display(const MailMessage &letter) {
     attachments->clear();
     for (const auto &part : letter.attachments) {
         auto *item = new QListWidgetItem(part.name + "  ·  " + QLocale().formattedDataSize(part.bytes.size()), attachments);
-        item->setCheckState(Qt::Unchecked);
-        item->setToolTip("Отметьте, чтобы скопировать в папку задачи Codex");
+        item->setCheckState(Qt::Checked);
+        item->setToolTip("Снимите галочку, чтобы исключить файл из запроса. Ранее сохранённые копии останутся в папке задачи.");
     }
     attachments->setCurrentRow(0);
     attachmentPanel->setVisible(!letter.attachments.isEmpty());
@@ -1102,6 +1102,7 @@ void MailTab::display(const MailMessage &letter) {
 MailMessage MailTab::taskLetter() const {
     auto value=current;
     value.body.truncate(CodexSource::textLimit);
+    value.attachmentSelectionMade = !current.attachments.isEmpty();
     value.attachments.clear();
     for (int i = 0; i < attachments->count(); ++i)
         if (attachments->item(i)->checkState() == Qt::Checked)
@@ -1119,6 +1120,6 @@ void MailTab::updateActions() {
     recap->setEnabled(exists);
     privacy->setText((preview->document()->characterCount() > CodexSource::textLimit + 1 ?
         QString("В задачу попадут первые 80 000 символов. ") : QString()) +
-        "Действия сохраняют текст письма в aiassist и открывают чат. Передача в Codex — по кнопке «Отправить». "
+        "Действия сохраняют письмо и отмеченные вложения в aiassist и открывают чат. Передача в Codex — по кнопке «Отправить». "
         "Для отправки письма используйте отдельный редактор.");
 }

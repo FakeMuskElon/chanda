@@ -16,6 +16,7 @@ struct MailMessage {
     QList<MailAttachment> attachments = {};
     QString attachmentKey = {};
     QDateTime receivedAt = {};
+    bool attachmentSelectionMade = false; // Also distinguishes an explicit empty selection from a saved letter.
     QString topic() const;
     QString id() const;
     QJsonObject json() const;

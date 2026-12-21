@@ -2745,7 +2745,9 @@ private slots:
             auto *items = mail->findChild<QListWidget *>("mailAttachments");
             QVERIFY(items && items->isVisible());
             QCOMPARE(items->count(), 2);
-            QCOMPARE(items->item(1)->checkState(), Qt::Unchecked);
+            QCOMPARE(items->item(0)->checkState(), Qt::Checked);
+            QCOMPARE(items->item(1)->checkState(), Qt::Checked);
+            items->item(1)->setCheckState(Qt::Unchecked);
             bool viewed = false;
             QTimer::singleShot(0, mail, [&] {
                 auto *dialog = mail->findChild<QDialog *>("attachmentPreview");
@@ -2763,7 +2765,12 @@ private slots:
             QVERIFY(chat && chat->isMailTask());
             QVERIFY(chat->state()["draft"].toString().contains("выжимку"));
             QVERIFY(dir.exists("letter.json"));
-            QVERIFY(chat->state()["draft"].toString().contains("attachments/"));
+            QCOMPARE(chat->state()["mailFiles"].toArray(),QJsonArray{"1_test.txt"});
+            auto *files=chat->findChild<QToolButton*>("mailTaskFiles");
+            QVERIFY(files && files->isVisible());
+            QCOMPARE(files->menu()->actions().size(),1);
+            files->menu()->actions().first()->trigger();
+            QVERIFY(chat->state()["draft"].toString().contains("attachments/1_test.txt"));
             const auto first = dir.filePath("attachments/1_test.txt");
             QCOMPARE(get(first), "sample text");
             QVERIFY(!dir.exists("attachments/2_test.txt"));
@@ -2796,6 +2803,10 @@ private slots:
             const auto sent = QJsonDocument::fromJson(get(capture)).object();
             QVERIFY(sent["rules"].toBool());
             QVERIFY(sent["input"].toArray().first().toObject()["text"].toString().contains("Private letter"));
+            const auto context=sent["input"].toArray().at(1).toObject()["text"].toString();
+            QVERIFY(context.contains("attachments/1_test.txt"));
+            QVERIFY(!context.contains("2_test.txt"));
+            QCOMPARE(sent["input"].toArray().last().toObject()["text"].toString(),"Вопрос по источнику");
             QCOMPARE(chat->threadId(), "fixture-thread");
             tabs->tabCloseRequested(tabs->currentIndex());
             QString error;
@@ -2825,6 +2836,10 @@ private slots:
             QVERIFY(chat && chat->isMailTask());
             QCOMPARE(chat->threadId(), "fixture-thread");
             QVERIFY(chat->state()["draft"].toString().contains("Напомни"));
+            QCOMPARE(chat->state()["mailFiles"].toArray(),QJsonArray{"1_test.txt"});
+            chat->setMailFiles({});
+            QVERIFY(chat->state()["mailFiles"].toArray().isEmpty());
+            QVERIFY(chat->findChild<QToolButton*>("mailTaskFiles")->isHidden());
             QVERIFY(!chat->state().contains("pendingTextSource"));
             window.close();
         }

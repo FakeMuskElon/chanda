@@ -41,6 +41,7 @@ public:
     std::function<MailSearch::Session()> mailbox;
     bool hasSource() const { return pendingSource.has_value(); }
     void prepareDraft(const QString &prompt);
+    void setMailFiles(const QStringList &names);
     bool isMailTask() const { return mailTask; }
     QString folder() const { return directory; }
     QString threadId() const { return thread; }
@@ -170,6 +171,9 @@ private:
     QWidget *sourceBar = nullptr;
     QLabel *sourceCaption = nullptr;
     QToolButton *removeSource = nullptr;
+    QToolButton *mailFilesButton = nullptr;
+    QStringList mailFiles;
+    QJsonArray withMailFiles(QJsonArray input) const;
     bool sourceConversation = false, mailTask = false;
     std::unique_ptr<QTemporaryDir> imageFiles;
     QPlainTextEdit *compose = nullptr, *activity = nullptr;
