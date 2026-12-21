@@ -20,6 +20,7 @@ class QMimeData;
 class QTemporaryDir;
 class QTimer;
 class QLabel;
+class QListWidget;
 class QPlainTextEdit;
 class QPushButton;
 class QSplitter;
@@ -113,6 +114,9 @@ private:
     void addReply(const QString &message, const QString &itemId);
     bool addOutputImages(const QJsonObject &item);
     void render();
+    void refreshChoices();
+    QListWidget *choices = nullptr;
+    QString chosenReply;
     QString quoteText(QTextCursor cursor) const;
     void insertQuote(const QString &excerpt);
     void setRunning(bool active);

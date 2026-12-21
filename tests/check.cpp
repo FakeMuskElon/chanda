@@ -49,6 +49,7 @@
 #include <QCompleter>
 #include <QAbstractItemView>
 #include <QListWidget>
+#include <QDialogButtonBox>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMouseEvent>
@@ -159,6 +160,23 @@ int mockServer() {
         const auto method = packet["method"].toString();
         const auto params = packet["params"].toObject();
         QJsonObject result;
+        if (qEnvironmentVariableIsSet("CHANDA_TEST_CHOICES")) {
+            if (method=="turn/start") {
+                emitPacket({{"id",id},{"result",QJsonObject{{"turn",QJsonObject{{"id","fixture-turn"}}}}}});
+                const QJsonArray options{QJsonObject{{"label","PDF"},{"description","Документ"}},QJsonObject{{"label","CSV"}}};
+                const QJsonArray questions{QJsonObject{{"id","format"},{"question","Формат?"},{"options",options}},
+                                           QJsonObject{{"id","title"},{"question","Название?"}}};
+                emitPacket({{"method","item/tool/requestUserInput"},{"id","ask"},{"params",QJsonObject{
+                    {"threadId","fixture-thread"},{"questions",questions}}}});
+                continue;
+            }
+            if (id=="ask") {
+                if (!put(sourceCapture,QJsonDocument(packet["result"].toObject()).toJson())) return 24;
+                emitPacket({{"method","turn/completed"},{"params",QJsonObject{{"threadId","fixture-thread"},
+                    {"turn",QJsonObject{{"id","fixture-turn"},{"status","completed"}}}}}});
+                continue;
+            }
+        }
         if (qEnvironmentVariableIsSet("CHANDA_TEST_MAILBOX")) {
             if (method=="thread/start") {
                 const auto tools=params["dynamicTools"].toArray();
@@ -566,6 +584,60 @@ private slots:
         tabs.setCurrentWidget(chat);
         QCoreApplication::processEvents();
         QCOMPARE(scroll->value(), position);
+    }
+
+    void codexChoices() {
+        QTemporaryDir root;
+        const QJsonArray messages{QJsonObject{{"role","Кодекс"},{"text","Формат?\n\n1. PDF\n2. CSV"}}};
+        Codex chat(root.path(),{{"messages",messages},{"draft","За март"}});
+        chat.resize(880,650);
+        chat.show();
+        auto *list=chat.findChild<QListWidget*>("codexChoices");
+        auto *input=chat.findChild<QPlainTextEdit*>("codexInput");
+        QVERIFY(list && input && list->isVisible());
+        QCOMPARE(list->count(),2);
+        for (int i=0;i<2;++i)
+            QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,list->visualItemRect(list->item(i)).center());
+        QCOMPARE(input->toPlainText(),"CSV\nЗа март");
+        Codex normal(root.path(),{{"messages",QJsonArray{QJsonObject{{"role","Кодекс"},{"text","Шаги\n1. A\n2. B"}}}}});
+        QVERIFY(normal.findChild<QListWidget*>("codexChoices")->isHidden());
+    }
+
+    void codexQuestionForm() {
+        QTemporaryDir root;
+        auto capture=root.filePath("capture");
+        qputenv("LISTVA_CODEX_EXE", QApplication::applicationFilePath().toUtf8());
+        qputenv("CHANDA_TEST_CONTEXT_CAPTURE", capture.toUtf8());
+        qputenv("CHANDA_TEST_CHOICES","1");
+        const auto cleanup = qScopeGuard([] {
+            qunsetenv("LISTVA_CODEX_EXE");
+            qunsetenv("CHANDA_TEST_CONTEXT_CAPTURE");
+            qunsetenv("CHANDA_TEST_CHOICES");
+        });
+        Codex chat(root.path(),{});
+        chat.show();
+        chat.activate();
+        QTRY_COMPARE(chat.currentStatus(),"Codex готов.");
+        auto *input=chat.findChild<QPlainTextEdit*>("codexInput");
+        input->setPlainText("Отчёт");
+        QTest::keyClick(input,Qt::Key_Return);
+        QTRY_VERIFY(chat.findChild<QDialogButtonBox*>());
+        auto *buttons=chat.findChild<QDialogButtonBox*>();
+        auto *ok=buttons->button(QDialogButtonBox::Ok);
+        auto *list=buttons->parentWidget()->findChild<QListWidget*>();
+        auto notes=buttons->parentWidget()->findChildren<QLineEdit*>();
+        QCOMPARE(notes.size(),2);
+        QVERIFY(list && !ok->isEnabled());
+        list->setCurrentRow(0);
+        notes[0]->setText("  Альбомный  ");
+        QVERIFY(!ok->isEnabled());
+        notes[1]->setText("Итоги");
+        QVERIFY(ok->isEnabled());
+        ok->click();
+        QTRY_VERIFY(!get(capture).isEmpty());
+        auto answers=QJsonDocument::fromJson(get(capture)).object()["answers"].toObject();
+        QCOMPARE(answers["format"].toObject()["answers"].toArray(),(QJsonArray{"PDF","Альбомный"}));
+        QCOMPARE(answers["title"].toObject()["answers"].toArray(),QJsonArray{"Итоги"});
     }
 
     void codexQuotes() {

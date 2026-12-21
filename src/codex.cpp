@@ -38,6 +38,8 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QScrollArea>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSettings>
 #include <QSplitter>
@@ -639,6 +641,27 @@ Codex::Codex(const QString &folder, const QJsonObject &saved, QWidget *parent, M
         compose->setPlaceholderText("Например: собери письма от поставщика за неделю и выпиши сроки, решения и открытые вопросы");
     compose->setPlainText(text(saved, "draft"));
     compose->installEventFilter(this);
+    choices = new QListWidget(body);
+    choices->setObjectName("codexChoices");
+    choices->setAccessibleName("Варианты ответа");
+    choices->setWordWrap(true);
+    choices->setTextElideMode(Qt::ElideNone);
+    choices->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    choices->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    choices->hide();
+    bodyLayout->addWidget(choices);
+    const auto choose = [this](QListWidgetItem *item) {
+        if (running || compose->isReadOnly()) return;
+        auto draft = compose->toPlainText();
+        if (!chosenReply.isEmpty() && (draft == chosenReply || draft.startsWith(chosenReply + "\n")))
+            draft.remove(0, chosenReply.size() + 1);
+        chosenReply = item->text();
+        compose->setPlainText(chosenReply + "\n" + draft);
+        compose->moveCursor(QTextCursor::End);
+        compose->setFocus();
+    };
+    connect(choices, &QListWidget::itemClicked, this, choose);
+    connect(choices, &QListWidget::itemActivated, this, choose);
     bodyLayout->addWidget(compose);
     attachmentTray = new QWidget(body);
     attachmentTray->setObjectName("codexAttachments");
@@ -1395,6 +1418,9 @@ void Codex::beginPrompt(const QString &message, QList<QByteArray> images, bool f
             "на языке пользователя. Если для ответа о программе нужны точные сведения, прочитай README.md "
             "или исходники проекта на уровень выше aiassist. По умолчанию обсуждай и объясняй. "
             "Вноси изменения в файлы только по явной просьбе пользователя.");
+    params["developerInstructions"] = params["developerInstructions"].toString() + QStringLiteral(
+        "\nЕсли нужно уточнение с выбором, закончи ответ вопросом со знаком ? и списком из 2–6 "
+        "коротких вариантов, каждый с новой строки в формате 1. Текст. После списка ничего не добавляй.");
     if (!preferredModel.isEmpty())
         params["model"] = preferredModel;
     if (!thread.isEmpty()) {
@@ -1627,35 +1653,81 @@ void Codex::serverRequest(const QString &method, const QJsonObject &p, const QJs
     if (method == "item/tool/requestUserInput") {
         auto *dialog = new QDialog(this);
         dialog->setWindowTitle("Вопрос Codex");
-        auto *form = new QFormLayout(dialog);
-        QList<QPair<QString, QComboBox *>> fields;
+        auto *layout = new QVBoxLayout(dialog);
+        auto *scroll = new QScrollArea(dialog);
+        scroll->setWidgetResizable(true);
+        auto *page = new QWidget;
+        auto *form = new QVBoxLayout(page);
+        scroll->setWidget(page);
+        layout->addWidget(scroll);
+        struct Field {
+            QString key;
+            QListWidget *options;
+            QLineEdit *note;
+            QJsonArray answer() const {
+                QJsonArray values;
+                if (auto *item = options->currentItem(); item && item->isSelected())
+                    values.append(item->data(Qt::UserRole).toString());
+                const auto input = note->echoMode() == QLineEdit::Password ? note->text() : note->text().trimmed();
+                if (!input.isEmpty()) values.append(input);
+                return values;
+            }
+        };
+        QList<Field> fields;
         for (const auto raw : p["questions"].toArray()) {
             const auto question = raw.toObject();
-            auto *label = new QLabel(text(question, "question"), dialog);
+            auto *label = new QLabel(text(question, "question"), page);
             label->setTextFormat(Qt::PlainText);
             label->setWordWrap(true);
-            auto *field = new QComboBox(dialog);
-            field->setEditable(true);
-            for (const auto option : question["options"].toArray())
-                field->addItem(text(option.toObject(), "label"));
-            field->setCurrentIndex(-1);
-            if (question["isSecret"].toBool())
-                field->lineEdit()->setEchoMode(QLineEdit::Password);
-            form->addRow(label, field);
-            fields.append({text(question, "id"), field});
+            form->addWidget(label);
+            auto *options = new QListWidget(page);
+            options->setAccessibleName(label->text());
+            options->setWordWrap(true);
+            options->setTextElideMode(Qt::ElideNone);
+            options->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+            for (const auto option : question["options"].toArray()) {
+                const auto name = text(option.toObject(), "label");
+                const auto detail = text(option.toObject(), "description");
+                auto *item = new QListWidgetItem(detail.isEmpty() ? name : name + " — " + detail, options);
+                item->setData(Qt::UserRole, name);
+            }
+            options->setVisible(options->count() > 0);
+            options->setFixedHeight(qMin(5, options->count()) * (fontMetrics().height() + 18) + 6);
+            form->addWidget(options);
+            auto *note = new QLineEdit(page);
+            note->setPlaceholderText(options->count() ? "Уточнение к выбору или свой ответ" : "Ваш ответ");
+            if (question["isSecret"].toBool()) note->setEchoMode(QLineEdit::Password);
+            form->addWidget(note);
+            fields.append({text(question, "id"), options, note});
         }
+        form->addStretch();
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, dialog);
-        form->addRow(buttons);
+        auto *submit = buttons->button(QDialogButtonBox::Ok);
+        submit->setText("Отправить");
+        const auto validate = [fields, submit] {
+            for (const auto &field : fields)
+                if (field.answer().isEmpty()) {
+                    submit->setEnabled(false);
+                    return;
+                }
+            submit->setEnabled(true);
+        };
+        for (const auto &field : fields) {
+            connect(field.options, &QListWidget::itemSelectionChanged, dialog, validate);
+            connect(field.note, &QLineEdit::textChanged, dialog, validate);
+        }
+        validate();
+        layout->addWidget(buttons);
         connect(buttons, &QDialogButtonBox::accepted, dialog, &QDialog::accept);
         connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
         connect(dialog, &QDialog::finished, this, [reply, fields](int result) {
             QJsonObject answers;
             if (result == QDialog::Accepted)
-                for (const auto &[key, field] : fields)
-                    answers[key] = QJsonObject{{"answers", QJsonArray{field->currentText()}}};
+                for (const auto &field : fields)
+                    answers[field.key] = QJsonObject{{"answers", field.answer()}};
             reply({{"answers", answers}});
         });
-        dialog->resize(520, dialog->sizeHint().height());
+        dialog->resize(560, qBound(220, page->sizeHint().height() + 90, 520));
         setStatus("Codex ждёт ответа.");
         track(dialog);
         return;
@@ -2220,6 +2292,7 @@ void Codex::render() {
     const auto selected = selection.selectedText();
     chat->setExtraSelections({});
     chat->setHtml(html);
+    if (!running) refreshChoices();
     if (!selected.isEmpty() && qMax(anchor,end) < chat->document()->characterCount()) {
         QTextCursor restored(chat->document());
         restored.setPosition(anchor);
@@ -2233,6 +2306,35 @@ void Codex::render() {
     emit stateChanged();
 }
 
+void Codex::refreshChoices() {
+    if (!choices) return;
+    choices->hide();
+    choices->clear();
+    chosenReply.clear();
+    if (running || transcript.isEmpty()) return;
+    const auto last = transcript.last().toObject();
+    if (text(last, "role") != "Кодекс") return;
+    const auto lines = text(last, "text").trimmed().split('\n', Qt::SkipEmptyParts);
+    static const QRegularExpression option(R"(^\s*(?:\d+[.)]|[-*•])\s+(.+)$)");
+    QStringList answers;
+    for (auto i = lines.size(); i > 0; --i) {
+        auto line = lines[i - 1].trimmed();
+        if (line.isEmpty()) continue;
+        auto match = option.match(line);
+        if (!match.hasMatch()) {
+            line.remove("**");
+            if (!line.endsWith('?') || answers.size() < 2) return;
+            choices->addItems(answers);
+            choices->setFixedHeight(qMin(4, int(answers.size())) * (fontMetrics().height() + 14) + 6);
+            choices->show();
+            return;
+        }
+        auto label = match.captured(1).trimmed();
+        if (label.isEmpty() || answers.size() >= 8) return;
+        answers.prepend(label);
+    }
+}
+
 void Codex::setRunning(bool active) {
     if (!active) {
         startingQueued = false;
@@ -2241,6 +2343,7 @@ void Codex::setRunning(bool active) {
     if (running == active)
         return;
     running = active;
+    refreshChoices();
     emit respondingChanged(active);
 }
 
