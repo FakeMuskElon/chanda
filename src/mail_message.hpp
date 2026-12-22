@@ -2,6 +2,7 @@
 
 #include <QDateTime>
 #include <QJsonObject>
+#include <QMap>
 
 struct MailAttachment {
     QString name;
@@ -17,6 +18,9 @@ struct MailMessage {
     QString attachmentKey = {};
     QDateTime receivedAt = {};
     bool attachmentSelectionMade = false; // Also distinguishes an explicit empty selection from a saved letter.
+    // Display only. Keep the plain body stable for replies, task IDs and search.
+    QString inlineText = {};
+    QMap<int, QByteArray> inlineImages = {};
     QString topic() const;
     QString id() const;
     QJsonObject json() const;

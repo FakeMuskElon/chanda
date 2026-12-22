@@ -33,7 +33,10 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
-#include <QPlainTextEdit>
+#include <QTextEdit>
+#include <QBuffer>
+#include <QImageReader>
+#include <QTextImageFormat>
 #include <QPushButton>
 #include <QSettings>
 #include <QFile>
@@ -263,7 +266,7 @@ MailTab::MailTab(QWidget *parent) : QWidget(parent), imap(new ImapClient(this)) 
     details = label(right);
     reader->addWidget(title);
     reader->addWidget(details);
-    preview = new QPlainTextEdit(right);
+    preview = new QTextEdit(right);
     preview->setObjectName("mailPreview");
     preview->setReadOnly(true);
     preview->setPlaceholderText("Выберите письмо или задачу слева");
@@ -1042,6 +1045,52 @@ void MailTab::showAttachment(bool save) {
     notice->setText("Сохранено: " + QDir::toNativeSeparators(path));
 }
 
+static void showMailBody(QTextEdit *view, const MailMessage &letter) {
+    // Drop cached resources from the previous letter. Never render sender HTML directly.
+    auto *doc = new QTextDocument(view);
+    view->setDocument(doc);
+    if (letter.inlineImages.isEmpty()) {
+        doc->setPlainText(letter.body);
+        return;
+    }
+    QTextCursor cursor(doc);
+    int start = 0;
+    qint64 remaining = 20'000'000;
+    int shown = 0;
+    for (auto it = letter.inlineImages.cbegin(); it != letter.inlineImages.cend(); ++it) {
+        QBuffer buffer;
+        buffer.setData(it.value());
+        buffer.open(QIODevice::ReadOnly);
+        const auto format = QImageReader::imageFormat(&buffer);
+        if (format != "png" && format != "jpeg" && format != "gif" && format != "webp" && format != "bmp")
+            continue;
+        QImageReader reader(&buffer,format);
+        const auto size = reader.size();
+        const auto pixels = qint64(size.width()) * size.height();
+        if (size.isEmpty() || pixels > remaining) continue;
+        remaining -= pixels;
+        reader.setAutoTransform(true);
+        const auto picture = reader.read();
+        if (picture.isNull()) continue;
+        cursor.insertText(letter.inlineText.mid(start,it.key()-start).remove(QChar::ObjectReplacementCharacter));
+        const QString url = QString("chanda-inline:/%1").arg(++shown);
+        doc->addResource(QTextDocument::ImageResource,QUrl(url),picture);
+        QTextImageFormat image;
+        image.setName(url);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+        image.setMaximumWidth(QTextLength(QTextLength::PercentageLength,100));
+#else
+        if (picture.width() > view->viewport()->width()-12)
+            image.setWidth(qMax(32,view->viewport()->width()-12));
+#endif
+        cursor.insertImage(image);
+        start = it.key()+1;
+    }
+    if (shown) cursor.insertText(letter.inlineText.mid(start).remove(QChar::ObjectReplacementCharacter));
+    else doc->setPlainText(letter.body);
+    view->moveCursor(QTextCursor::Start);
+}
+
 void MailTab::display(const MailMessage &letter) {
     current = letter;
     title->setText(letter.body.isEmpty() ? letter.subject : subject(letter));
@@ -1056,7 +1105,7 @@ void MailTab::display(const MailMessage &letter) {
     }
     attachments->setCurrentRow(0);
     attachmentPanel->setVisible(!letter.attachments.isEmpty());
-    preview->setPlainText(letter.body);
+    showMailBody(preview,letter);
     preview->setPlaceholderText(!letter.subject.isEmpty() || !letter.sender.isEmpty() ?
         "Не удалось извлечь текст письма. Возможно, оно зашифровано." :
         "Выберите письмо или задачу слева");
@@ -1083,7 +1132,7 @@ void MailTab::updateActions() {
     for (auto *button : {summary, reply, task})
         button->setEnabled(valid);
     recap->setEnabled(exists);
-    privacy->setText((preview->document()->characterCount() > CodexSource::textLimit + 1 ?
+    privacy->setText((current.body.size() > CodexSource::textLimit ?
         QString("В задачу попадут первые 80 000 символов. ") : QString()) +
         "Действия сохраняют письмо и отмеченные вложения в aiassist и открывают чат. Передача в Codex — по кнопке «Отправить». "
         "Для отправки письма используйте отдельный редактор.");

@@ -29,6 +29,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QBuffer>
+#include <QTextEdit>
 #include <QCheckBox>
 #include <QContextMenuEvent>
 #include <QCryptographicHash>
@@ -2747,7 +2748,7 @@ private slots:
         auto *members=mail.findChild<QComboBox*>("mailMembers");
         QCOMPARE(members->count(),3);
         members->setCurrentIndex(1);
-        QCOMPARE(mail.findChild<QPlainTextEdit*>("mailPreview")->toPlainText(),"body 1");
+        QCOMPARE(mail.findChild<QTextEdit*>("mailPreview")->toPlainText(),"body 1");
         order->setCurrentIndex(4);
         QCOMPARE(list->count(),2);
     }
@@ -2826,6 +2827,55 @@ private slots:
     }
 #endif
 
+    void mailInlineImages() {
+        QImage image(48,24,QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        QBuffer png;
+        QVERIFY(png.open(QIODevice::WriteOnly));
+        QVERIFY(image.save(&png,"PNG"));
+        auto data = png.data().toBase64();
+        QByteArray raw = "From: sender@example.test\r\nSubject: Inline\r\n"
+            "Content-Type: multipart/related; boundary=m\r\n\r\n"
+            "--m\r\nContent-Type: multipart/alternative; boundary=a\r\n\r\n"
+            "--a\r\nContent-Type: text/plain\r\n\r\nFallback\r\n"
+            "--a\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n"
+            "<p>Before</p><img src=3D'cid:shot%40test'><p>After</p>"
+            "<img src=3D'https://example.invalid/pixel'><img src=3D'file:///missing'>\r\n--a--\r\n"
+            "--m\r\nContent-Type: image/png; name=shot.png\r\nContent-ID: <shot@test>\r\n"
+            "Content-Disposition: inline\r\nContent-Transfer-Encoding: base64\r\n\r\n"+data+"\r\n--m--\r\n";
+        auto letter = MailMessage::parse(raw);
+        QCOMPARE(letter.body,"Fallback");
+        QCOMPARE(letter.inlineImages.size(),1);
+        QCOMPARE(letter.inlineImages.first(),png.data());
+        QCOMPARE(letter.attachments.size(),1);
+        QCOMPARE(MailMessage::fromJson(letter.json()).id(),letter.id());
+        QTemporaryDir root;
+        auto path = root.filePath("inline.eml");
+        QVERIFY(put(path,raw));
+        MailTab mail(nullptr);
+        QVERIFY(mail.importFile(path));
+        auto *view=mail.findChild<QTextEdit*>("mailPreview");
+        QVERIFY(view);
+        const auto body=view->toPlainText();
+        QCOMPARE(body.count(QChar::ObjectReplacementCharacter),1);
+        QVERIFY(body.indexOf("Before")>=0 && body.indexOf("Before")<body.indexOf(QChar::ObjectReplacementCharacter));
+        QVERIFY(body.indexOf("After")>body.indexOf(QChar::ObjectReplacementCharacter));
+        const auto picture=view->document()->resource(QTextDocument::ImageResource,QUrl("chanda-inline:/1")).value<QImage>();
+        QCOMPARE(picture.size(),image.size());
+        QCOMPARE(picture.pixelColor(0,0),QColor(Qt::blue));
+        view->resize(480,240);
+        const auto rendered=view->viewport()->grab().toImage();
+        int blue=0;
+        for (int y=0;y<rendered.height();++y)
+            for (int x=0;x<rendered.width();++x)
+                if (rendered.pixelColor(x,y)==QColor(Qt::blue)) ++blue;
+        QVERIFY(blue>100);
+        const auto inData=MailMessage::parse("Content-Type: text/html\r\n\r\n<img src=\"data:image/png;base64,"+data+"\">");
+        QCOMPARE(inData.inlineImages.size(),1);
+        QCOMPARE(inData.inlineImages.first(),png.data());
+        QVERIFY(MailMessage::parse(raw.replace("cid:shot%40test","cid:absent")).inlineImages.isEmpty());
+    }
+
     void mailAttachmentOpening() {
         QVERIFY(MailAttachmentView::canOpen("Цены 2026.xlsx"));
         QVERIFY(MailAttachmentView::canOpen("новый.chandanoassoc123"));
@@ -2884,7 +2934,7 @@ private slots:
             auto *mail = window.findChild<MailTab *>();
             QVERIFY(mail && window.openMailFile(path));
             QCOMPARE(window.findChildren<MailTab *>().size(), 1);
-            QCOMPARE(mail->findChild<QPlainTextEdit *>("mailPreview")->toPlainText(), "Private letter " + local.path());
+            QCOMPARE(mail->findChild<QTextEdit *>("mailPreview")->toPlainText(), "Private letter " + local.path());
             QVERIFY(!dir.exists());
             auto *items = mail->findChild<QListWidget *>("mailAttachments");
             QVERIFY(items && items->isVisible());

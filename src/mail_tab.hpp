@@ -14,7 +14,7 @@ class QComboBox;
 class QLabel;
 class QLineEdit;
 class QListWidget;
-class QPlainTextEdit;
+class QTextEdit;
 class QPushButton;
 class QShowEvent;
 
@@ -88,7 +88,7 @@ private:
     QListWidget *attachments;
     void showAttachment(bool save);
     QLineEdit *search;
-    QPlainTextEdit *preview;
+    QTextEdit *preview;
     QLabel *title, *details, *notice, *privacy;
     QPushButton *connectButton, *refresh, *summary, *reply, *task, *recap;
     MailMessage current;

@@ -4,7 +4,10 @@
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QStringConverter>
-#include <QTextDocumentFragment>
+#include <QTextBlock>
+#include <QTextDocument>
+#include <QTextImageFormat>
+#include <QUrl>
 #include <cctype>
 
 namespace {
@@ -149,12 +152,55 @@ QString fileName(const QByteArray &field, const QString &key) {
                   last < 0 ? QByteArray() : encoded.left(first));
 }
 
+class MailDocument final : public QTextDocument {
+    QVariant loadResource(int, const QUrl &) override { return QByteArray{}; }
+};
+
+struct Embedded {
+    QHash<QString, QByteArray> parts;
+    QString text;
+    QMap<int, QString> references;
+
+    void collect(const QTextDocument &doc) {
+        if (!references.isEmpty()) return;
+        for (auto block = doc.begin(); block.isValid(); block = block.next()) {
+            for (auto it = block.begin(); !it.atEnd(); ++it) {
+                const auto fragment = it.fragment();
+                if (!fragment.charFormat().isImageFormat()) continue;
+                const auto src = fragment.charFormat().toImageFormat().name().trimmed();
+                if (src.isEmpty()) continue;
+                references.insert(fragment.position(),src);
+                if (references.size() >= 100) break;
+            }
+            if (references.size() >= 100) break;
+        }
+        if (!references.isEmpty()) text = doc.toPlainText();
+    }
+
+    void resolve(MailMessage &letter) const {
+        for (auto it = references.cbegin(); it != references.cend(); ++it) {
+            const auto &src = it.value();
+            QByteArray data;
+            if (src.startsWith("data:image/",Qt::CaseInsensitive)) {
+                const auto comma = src.indexOf(',');
+                if (comma > 0 && src.left(comma).endsWith(";base64",Qt::CaseInsensitive))
+                    data = QByteArray::fromBase64(src.mid(comma+1).toLatin1());
+            } else {
+                data = parts.value(QUrl::fromPercentEncoding(src.toUtf8()).toCaseFolded());
+            }
+            if (!data.isEmpty() && it.key() < text.size() && text.at(it.key()) == QChar::ObjectReplacementCharacter)
+                letter.inlineImages.insert(it.key(),data);
+        }
+        if (!letter.inlineImages.isEmpty()) letter.inlineText = text;
+    }
+};
+
 struct Body {
     QString text;
     bool html = false;
 };
 
-Body extract(const QByteArray &data, int depth, int &budget, QList<MailAttachment> &files) {
+Body extract(const QByteArray &data, int depth, int &budget, QList<MailAttachment> &files, Embedded &embedded) {
     static const QRegularExpression separator("\\r?\\n\\r?\\n");
     const auto split = separator.match(QString::fromLatin1(data.left(128 * 1024)));
     const auto pos = split.capturedStart();
@@ -184,7 +230,7 @@ Body extract(const QByteArray &data, int depth, int &budget, QList<MailAttachmen
                         auto stop = i - 1;
                         if (stop > start && bytes[stop - 1] == '\r') --stop;
                         auto part = extract(bytes.mid(start, qMax<qsizetype>(0, stop - start)),
-                                            depth + 1, budget, files);
+                                            depth + 1, budget, files, embedded);
                         if (!part.text.isEmpty() && (fallback.text.isEmpty() || (fallback.html && !part.html)))
                             fallback = part;
                     }
@@ -213,6 +259,13 @@ Body extract(const QByteArray &data, int depth, int &budget, QList<MailAttachmen
                 {"application/pdf", "pdf"}, {"message/rfc822", "eml"}};
             name = QString("file-%1.").arg(number) + extensions.value(mime, "bin");
         }
+        if (mime.startsWith("image/") || mime == "application/octet-stream") {
+            auto id = fields.value("content-id").trimmed();
+            if (id.startsWith('<') && id.endsWith('>')) id = id.mid(1,id.size()-2);
+            if (!id.isEmpty()) embedded.parts.insert("cid:" + QString::fromUtf8(id).toCaseFolded(), bytes);
+            const auto location = fields.value("content-location").trimmed();
+            if (!location.isEmpty()) embedded.parts.insert(QUrl::fromPercentEncoding(location).toCaseFolded(),bytes);
+        }
         files.append({name, bytes, number});
         return {};
     }
@@ -229,7 +282,10 @@ Body extract(const QByteArray &data, int depth, int &budget, QList<MailAttachmen
     if (mime == "text/html") {
         if (text.size() > 1024 * 1024)
             return {};
-        text = QTextDocumentFragment::fromHtml(text).toPlainText().trimmed();
+        MailDocument doc;
+        doc.setHtml(text);
+        embedded.collect(doc);
+        text = doc.toPlainText().trimmed();
     }
     return {text, mime == "text/html"};
 }
@@ -241,7 +297,8 @@ MailMessage MailMessage::parse(const QByteArray &raw) {
     const auto fields = headers(raw);
     int parts = 102; // 98 files, mixed and alternative containers, plain and HTML bodies.
     QList<MailAttachment> files;
-    auto body = extract(raw, 0, parts, files).text;
+    Embedded embedded;
+    auto body = extract(raw, 0, parts, files, embedded).text;
     if (body.isEmpty() && !files.isEmpty())
         body = "[Письмо без текста с вложениями]";
     MailMessage letter{headerText(fields.value("subject")), headerText(fields.value("from")),
@@ -252,6 +309,7 @@ MailMessage MailMessage::parse(const QByteArray &raw) {
         letter.attachments = std::move(files);
         letter.attachmentKey = QString::fromLatin1(QCryptographicHash::hash(raw, QCryptographicHash::Sha256).toHex());
     }
+    embedded.resolve(letter);
     return letter;
 }
 
