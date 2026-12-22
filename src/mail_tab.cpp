@@ -10,9 +10,7 @@
 #include "mail_task.hpp"
 #include "files.hpp"
 #include <QSaveFile>
-#include <QTemporaryDir>
-#include <QDesktopServices>
-#include <QUrl>
+#include "mail_attachment.hpp"
 
 #include <QApplication>
 #include <QComboBox>
@@ -278,7 +276,20 @@ MailTab::MailTab(QWidget *parent) : QWidget(parent), imap(new ImapClient(this)) 
     attachments->setObjectName("mailAttachments");
     attachments->setMaximumHeight(96);
     panel->addWidget(attachments,1,0,2,1);
-    auto *view = new QPushButton("Посмотреть");
+    auto *view = new QPushButton;
+    auto *external = new QCheckBox("Открывать в программе по умолчанию", attachmentPanel);
+    external->setObjectName("mailExternalAttachments");
+    external->setToolTip("Для просмотра вложений используется временная копия. Для правок сохраните файл отдельно.");
+    panel->addWidget(external,3,0,1,2);
+    external->setChecked(MailAttachmentView::external());
+    const auto updateView = [view](bool enabled) {
+        view->setText(enabled ? "Открыть" : "Посмотреть");
+    };
+    updateView(external->isChecked());
+    connect(external,&QCheckBox::toggled,this,[updateView](bool enabled) {
+        MailAttachmentView::setExternal(enabled);
+        updateView(enabled);
+    });
     view->setObjectName("mailViewAttachment");
     auto *save = new QPushButton("Сохранить…");
     save->setObjectName("mailSaveAttachment");
@@ -1017,64 +1028,18 @@ void MailTab::showAttachment(bool save) {
     if (row < 0 || row >= current.attachments.size()) return;
     const auto part = current.attachments.at(row);
     if (!::Files::validName(part.name)) return;
-    QTemporaryDir temp;
-    if (!save && !temp.isValid()) {
-        notice->setText("Не удалось создать папку предпросмотра.");
+    if (!save) {
+        MailAttachmentView::open(this,part);
         return;
     }
-    const auto path = save ? QFileDialog::getSaveFileName(this, "Сохранить вложение", part.name)
-                           : temp.filePath("preview_" + part.name);
+    const auto path = QFileDialog::getSaveFileName(this, "Сохранить вложение", part.name);
     if (path.isEmpty()) return;
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly) || file.write(part.bytes) != part.bytes.size() || !file.commit()) {
         QMessageBox::warning(this, "Вложения", file.errorString());
         return;
     }
-    if (save) {
-        notice->setText("Сохранено: " + QDir::toNativeSeparators(path));
-        return;
-    }
-    ::Files::Entry entry;
-    entry.path = path;
-    entry.name = part.name;
-    entry.size = part.bytes.size();
-    const auto content = ::Files::preview({}, entry);
-    QDialog dialog(this);
-    dialog.setObjectName("attachmentPreview");
-    dialog.setWindowTitle(part.name);
-    dialog.resize(740, 540);
-    auto *layout = new QVBoxLayout(&dialog);
-    if (!content.image.isNull()) {
-        auto *picture = new QLabel(&dialog);
-        picture->setAlignment(Qt::AlignCenter);
-        picture->setPixmap(QPixmap::fromImage(content.image).scaled(700,460,Qt::KeepAspectRatio,Qt::SmoothTransformation));
-        layout->addWidget(picture,1);
-    } else {
-        auto *text = new QPlainTextEdit(&dialog);
-        text->setReadOnly(true);
-        text->setPlainText(content.text);
-        layout->addWidget(text,1);
-    }
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
-    connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
-    const QStringList docs{"pdf","docx","xlsx","pptx","odt","ods"};
-    if (docs.contains(QFileInfo(path).suffix().toLower())) {
-        auto *open = buttons->addButton("Открыть в приложении…", QDialogButtonBox::ActionRole);
-        connect(open,&QPushButton::clicked,&dialog,[&,path,open] {
-            if (QMessageBox::question(&dialog, "Вложение", "Открыть временную копию во внешней программе? "
-                "Продолжайте, только если доверяете отправителю. Для правок сохраните отдельную копию.",
-                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
-            if (QDesktopServices::openUrl(QUrl::fromLocalFile(path))) {
-                temp.setAutoRemove(false);
-                connect(this,&QObject::destroyed,[path] {
-                    if (QFile::remove(path)) QDir().rmdir(QFileInfo(path).absolutePath());
-                });
-                open->setEnabled(false);
-            } else QMessageBox::warning(&dialog,"Вложение","Не удалось открыть документ.");
-        });
-    }
-    layout->addWidget(buttons);
-    dialog.exec();
+    notice->setText("Сохранено: " + QDir::toNativeSeparators(path));
 }
 
 void MailTab::display(const MailMessage &letter) {

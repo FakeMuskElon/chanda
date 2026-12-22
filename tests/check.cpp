@@ -4,6 +4,7 @@
 #include "project_context.hpp"
 #include "context_dialog.hpp"
 #include "mail_tab.hpp"
+#include "mail_attachment.hpp"
 #include "mail_calendar.hpp"
 #include "mail_recipients.hpp"
 #include "mail_caldav.hpp"
@@ -2825,7 +2826,25 @@ private slots:
     }
 #endif
 
+    void mailAttachmentOpening() {
+        QVERIFY(MailAttachmentView::canOpen("Цены 2026.xlsx"));
+        QVERIFY(MailAttachmentView::canOpen("новый.chandanoassoc123"));
+        QVERIFY(MailAttachmentView::canOpen("README"));
+        QVERIFY(!MailAttachmentView::canOpen("../file.pdf"));
+        QVERIFY(!MailAttachmentView::canOpen("invoice.pdf.ExE"));
+        QVERIFY(!MailAttachmentView::canOpen("run.cmd"));
+        QVERIFY(!MailAttachmentView::canOpen("shortcut.LNK"));
+    }
+
     void mailWorkflow() {
+        QSettings opening(QSettings::IniFormat,QSettings::UserScope,"Listva","Listva C++");
+        const auto key = "mail/externalAttachments";
+        const auto oldOpening = opening.value(key);
+        const auto restoreOpening = qScopeGuard([&] {
+            if (oldOpening.isValid()) opening.setValue(key,oldOpening);
+            else opening.remove(key);
+        });
+        opening.remove(key);
         QTemporaryDir local;
         const auto path = local.filePath("letter.eml");
         const auto capture = local.filePath("request.json");
@@ -2873,6 +2892,11 @@ private slots:
             QCOMPARE(items->item(0)->checkState(), Qt::Checked);
             QCOMPARE(items->item(1)->checkState(), Qt::Checked);
             items->item(1)->setCheckState(Qt::Unchecked);
+            auto *external = mail->findChild<QCheckBox *>("mailExternalAttachments");
+            QVERIFY(external && external->isChecked());
+            QCOMPARE(mail->findChild<QPushButton *>("mailViewAttachment")->text(),"Открыть");
+            external->click();
+            QVERIFY(!MailAttachmentView::external());
             bool viewed = false;
             QTimer::singleShot(0, mail, [&] {
                 auto *dialog = mail->findChild<QDialog *>("attachmentPreview");
@@ -2953,6 +2977,7 @@ private slots:
             for (int i = 0; i < list->count(); ++i)
                 if (QDir(list->item(i)->data(Qt::UserRole + 1).toString()) == dir)
                     list->setCurrentRow(i);
+            QVERIFY(!mail->findChild<QCheckBox *>("mailExternalAttachments")->isChecked());
             auto *recap = mail->findChild<QPushButton *>("mailRecap");
             QVERIFY(recap->isEnabled());
             recap->click();

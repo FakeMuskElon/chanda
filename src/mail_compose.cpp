@@ -1,4 +1,5 @@
 #include "mail_compose.hpp"
+#include "mail_attachment.hpp"
 #include "mail_recipients.hpp"
 #include <QDateTime>
 #include <QCompleter>
@@ -411,6 +412,11 @@ void Compose::open(QWidget *parent, const MailAccount &account, Mode mode, const
     auto *files = new QListWidget(&dialog);
     files->setObjectName("outgoingFiles");
     files->setMaximumHeight(96);
+    files->setToolTip("Двойной щелчок открывает временную копию прикреплённого файла");
+    QObject::connect(files,&QListWidget::itemDoubleClicked,&dialog,[&](QListWidgetItem *item) {
+        const int row = files->row(item);
+        if (row >= 0 && row < parts.size()) MailAttachmentView::open(&dialog,parts.at(row));
+    });
     files->hide();
     auto *tools = new QHBoxLayout;
     auto *add = new QPushButton("Прикрепить файлы…",&dialog);
