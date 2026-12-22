@@ -255,10 +255,14 @@ private:
         connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher] {
             const auto error = watcher->result();
             watcher->deleteLater();
-            if (!error.isEmpty()) return reset(error);
+            if (!error.isEmpty()) {
+                reset("Обновление не установлено. " + error);
+                primary->setText("Проверить ещё раз");
+                return;
+            }
             archive.remove();
-            status->setText("Чанда " + release.version.toString() +
-                            " готова к установке. Сохраните работу и закройте другие окна чанды. Настройки и данные останутся на месте.");
+            status->setText("Чанда " + release.version.toString() + " скачана и проверена.\n"
+                            "Сохраните работу, закройте другие окна чанды и нажмите «Установить и перезапустить».");
             primary->setEnabled(true);
             primary->setText("Установить и перезапустить");
         });

@@ -20,26 +20,27 @@ bool linked(const QFileInfo &info) {
 }
 
 // Only package files are replaced. Never enumerate or move a user's data directory.
-QStringList packageFiles(const QDir &dir) {
+QString packageFiles(const QDir &dir, QStringList &names) {
+    // MinGW ships libstdc++-6.dll alongside Chanda.exe.
     static const QRegularExpression allowed(
-        R"(^(?:Chanda\.exe|Chanda\.portable|qt\.conf|README\.txt|[\w.-]+\.dll|web-support/[\w.-]+\.(?:dll|dat)|plugins/[\w.-]+/[\w.-]+\.dll|share/Chanda/licenses/[\w.-]+\.txt)$)");
-    QStringList names;
+        R"(^(?:Chanda\.exe|Chanda\.portable|qt\.conf|README\.txt|libstdc\+\+-[0-9]+\.dll|[\w.-]+\.dll|web-support/[\w.-]+\.(?:dll|dat)|plugins/[\w.-]+/[\w.-]+\.dll|share/Chanda/licenses/[\w.-]+\.txt)$)");
     QDirIterator it(dir.path(), QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot,
                     QDirIterator::Subdirectories);
     while (it.hasNext()) {
         const auto info = it.nextFileInfo();
-        if (linked(info)) return {};
-        if (info.isDir()) continue;
         const auto name = dir.relativeFilePath(info.filePath());
-        if (!info.isFile() || !allowed.match(name).hasMatch()) return {};
+        if (linked(info)) return "В обновлении обнаружена ссылка «" + name + "».";
+        if (info.isDir()) continue;
+        if (!info.isFile() || !allowed.match(name).hasMatch())
+            return "В обновлении есть неподдерживаемый файл «" + name + "».";
         names.append(name);
     }
     for (const auto *name : {"Chanda.exe", "qt.conf", "Chanda.portable", "Qt6Core.dll", "Qt6Widgets.dll",
                              "Qt6Network.dll", "Qt6Gui.dll", "plugins/platforms/qwindows.dll"})
-        if (!names.contains(name)) return {};
+        if (!names.contains(name)) return QString("В обновлении отсутствует файл «%1».").arg(name);
     names.removeOne("Chanda.exe");
     names.append("Chanda.exe");
-    return names;
+    return {};
 }
 
 bool safeDestination(const QDir &root, const QString &name) {
@@ -63,21 +64,22 @@ QString prepare(const QString &archive, const QDir &stage, const Release &releas
     const auto payload = stage.filePath("payload");
     const auto error = Files::unpackZip(archive, payload);
     if (!error.isEmpty()) return error;
-    if (packageFiles(QDir(payload)).isEmpty()) return "Не удалось проверить состав обновления.";
-    return {};
+    QStringList names;
+    return packageFiles(QDir(payload), names);
 }
 
 QString install(const QDir &payload, const QDir &bin, const QDir &backup, const std::function<bool()> &launch) {
-    const auto names = packageFiles(payload);
+    QStringList names;
+    QString error = packageFiles(payload, names);
+    if (!error.isEmpty()) return error;
     const bool portable = QFileInfo(bin.filePath("Chanda.portable")).isFile();
     QDir root(bin);
-    if (names.isEmpty() || !QFileInfo(bin.filePath("Chanda.exe")).isFile() || linked(QFileInfo(bin.path())) ||
+    if (!QFileInfo(bin.filePath("Chanda.exe")).isFile() || linked(QFileInfo(bin.path())) ||
         (!portable && (bin.dirName() != "bin" || !root.cdUp() || !QFileInfo(root.filePath("plugins/platforms/qwindows.dll")).isFile())))
         return "Не удалось определить папку установленной чанды.";
     if (backup.exists() || !QDir().mkpath(backup.path()))
         return "Не удалось создать резервную копию.";
     QStringList changed;
-    QString error;
     for (const auto &name : names) {
         if (name == "Chanda.portable" || (!portable && (name == "qt.conf" || name == "README.txt"))) continue;
         const bool shared = name.startsWith("plugins/") || name.startsWith("share/");

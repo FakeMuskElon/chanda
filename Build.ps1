@@ -175,6 +175,20 @@ try {
     if ($Portable) {
         $portablePath = New-PortableArchive -InstallDirectory $stage
         Write-Output $portablePath
+        if ($Test) {
+            # Check the shipped ZIP with the same validator used by Settings.
+            $previousArchive = $env:CHANDA_CHECK_UPDATE_ARCHIVE
+            try {
+                $env:CHANDA_CHECK_UPDATE_ARCHIVE = $portablePath
+                $check = Start-Process -FilePath (Join-Path $build 'listva_check.exe') -WorkingDirectory $build `
+                    -ArgumentList '-platform offscreen -o portable-check.txt,txt portableUpdateArchive' `
+                    -WindowStyle Hidden -Wait -PassThru
+                Get-Content -LiteralPath (Join-Path $build 'portable-check.txt') -Encoding UTF8
+                if ($check.ExitCode -ne 0) { throw 'The packaged update failed validation.' }
+            } finally {
+                $env:CHANDA_CHECK_UPDATE_ARCHIVE = $previousArchive
+            }
+        }
     }
     $shell = New-Object -ComObject WScript.Shell
     foreach ($directory in @($PSScriptRoot, $desktop) | Select-Object -Unique) {

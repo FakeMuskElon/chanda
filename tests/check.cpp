@@ -937,6 +937,7 @@ private slots:
         QVERIFY(package.mkpath("plugins/platforms"));
         QStringList paths;
         for (auto *name : {"Chanda.exe", "qt.conf", "Chanda.portable", "Qt6Core.dll", "Qt6Gui.dll",
+                           "libgcc_s_seh-1.dll", "libstdc++-6.dll", "libwinpthread-1.dll",
                            "Qt6Widgets.dll", "Qt6Network.dll", "plugins/platforms/qwindows.dll"}) {
             paths << package.filePath(name);
             QVERIFY(put(paths.last(), "new"));
@@ -968,9 +969,11 @@ private slots:
             QCOMPARE(get(exe), "old");
             QCOMPARE(get(plugin), "old");
             QVERIFY(!bin.exists("Qt6Core.dll"));
+            QVERIFY(!bin.exists("libstdc++-6.dll"));
             QCOMPARE(Updates::install(payload, bin, QDir(app.filePath("backup")), [] { return true; }), QString());
             QCOMPARE(get(exe), "new");
             QCOMPARE(get(plugin), "new");
+            QCOMPARE(get(bin.filePath("libstdc++-6.dll")), "new");
             QCOMPARE(get(bin.filePath("qt.conf")), portable ? "new" : "old");
             QCOMPARE(bin.exists("Chanda.portable"), portable);
             QCOMPARE(get(bin.filePath("data/settings.ini")), "preserve");
@@ -978,8 +981,28 @@ private slots:
         }
         QVERIFY(payload.mkpath("data"));
         QVERIFY(put(payload.filePath("data/settings.ini"), "unexpected"));
-        QVERIFY(!Updates::install(payload, package, QDir(root.filePath("bad")), [] { return true; }).isEmpty());
+        const auto rejected = Updates::install(payload, package, QDir(root.filePath("bad")), [] { return true; });
+        QVERIFY(rejected.contains("data/settings.ini"));
         QVERIFY(!package.exists("data/settings.ini"));
+        QVERIFY(QFile::remove(payload.filePath("data/settings.ini")));
+        QVERIFY(QFile::remove(payload.filePath("Qt6Core.dll")));
+        QVERIFY(Updates::install(payload, package, QDir(root.filePath("bad")), [] { return true; }).contains("Qt6Core.dll"));
+    }
+
+    void portableUpdateArchive() {
+        const auto path = qEnvironmentVariable("CHANDA_CHECK_UPDATE_ARCHIVE");
+        if (path.isEmpty()) QSKIP("Run with a packaged Windows update");
+        QTemporaryDir stage;
+        QVERIFY(stage.isValid());
+        QFile archive(path);
+        QVERIFY(archive.open(QIODevice::ReadOnly));
+        Updates::Release release;
+        release.size = archive.size();
+        QCryptographicHash sha(QCryptographicHash::Sha256);
+        QVERIFY(sha.addData(&archive));
+        release.sha256 = sha.result();
+        archive.close();
+        QCOMPARE(Updates::prepare(path, QDir(stage.path()), release), QString());
     }
 
     void updatePage() {
