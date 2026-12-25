@@ -90,6 +90,17 @@ QString Codex::executable() {
 #endif
     if (!found.isEmpty())
         return found;
+#ifdef Q_OS_MACOS
+    // Finder starts apps without the user's interactive shell PATH.
+    QStringList paths{"/opt/homebrew/bin", "/usr/local/bin", QDir::home().filePath(".local/bin"),
+                      "/Applications/Codex.app/Contents/Resources",
+                      QDir::home().filePath("Applications/Codex.app/Contents/Resources")};
+    const QDir extensions(QDir::home().filePath(".vscode/extensions"));
+    const auto arch = QSysInfo::currentCpuArchitecture() == "arm64" ? "aarch64" : "x86_64";
+    for (const auto &info : extensions.entryInfoList({"openai.chatgpt-*"}, QDir::Dirs, QDir::Time))
+        paths.append(QDir(info.absoluteFilePath()).filePath(QString("bin/macos-%1").arg(arch)));
+    return QStandardPaths::findExecutable("codex", paths);
+#endif
 #ifdef Q_OS_WIN
     const QDir extensions(QDir::home().filePath(".vscode/extensions"));
     for (const auto &info : extensions.entryInfoList({"openai.chatgpt-*"}, QDir::Dirs, QDir::Name | QDir::Reversed)) {
@@ -129,8 +140,23 @@ bool sameFolder(const QString &first, const QString &second) {
 #ifdef Q_OS_WIN
     return normalize(first).compare(normalize(second), Qt::CaseInsensitive) == 0;
 #else
-    return normalize(first) == normalize(second);
+    if (normalize(first) == normalize(second))
+        return true;
+    // The server reports a physical cwd even if the chat used a symlink (e.g. /var on macOS).
+    const auto physical = QFileInfo(first).canonicalFilePath();
+    return !physical.isEmpty() && physical == QFileInfo(second).canonicalFilePath();
 #endif
+}
+
+QUrl imageKey(const QUrl &url) {
+#ifdef Q_OS_UNIX
+    if (url.isLocalFile() && url.host().isEmpty()) {
+        const auto physical = QFileInfo(url.toLocalFile()).canonicalFilePath();
+        if (!physical.isEmpty())
+            return QUrl::fromLocalFile(physical);
+    }
+#endif
+    return url;
 }
 
 constexpr int maxAttachments = 6;
@@ -232,6 +258,19 @@ protected:
             painter.drawRect(QRectF(0.5, 3.5, 31, 9));
             const int head = 2 + 5 * qAbs(int(frame % 10) - 5);
             painter.fillRect(QRect(head, 5, 3, 6), accent);
+        } else if (theme == "aminka") {
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(palette().color(QPalette::Text));
+            painter.drawEllipse(QRectF(3, 1, 26, 14));
+            const int x = 10 + 3 * qAbs(int(frame % 8) - 4);
+            painter.setBrush(QColor("#9769ce"));
+            painter.drawEllipse(QPointF(x, 8), 6, 6);
+            painter.setBrush(QColor("#32162e"));
+            painter.drawEllipse(QPointF(x, 8), 4, 4);
+            painter.setPen(QPen(palette().color(QPalette::Text), 1.4, Qt::SolidLine, Qt::RoundCap));
+            painter.drawLine(x + 2, 4, x + 2, 8);
+            painter.drawLine(x, 6, x + 4, 6);
         } else if (theme == "matrix") {
             constexpr QLatin1StringView bits("101100010011");
             painter.setPen(QPen(accent, 1.5));
@@ -2401,7 +2440,7 @@ void Codex::render() {
     QString html;
     QSet<QUrl> shownImages;
     const CodexLinks::ImageRenderer preview = [this, &shownImages](const QUrl &url, const QString &label) {
-        return shownImages.contains(url) ? QString{} : chat->imageHtml(url, label);
+        return shownImages.contains(imageKey(url)) ? QString{} : chat->imageHtml(url, label);
     };
     QStringList answers;
     const auto put = [this, &html, &preview, &shownImages, &answers](const QJsonObject &item, qsizetype index) {
@@ -2424,9 +2463,9 @@ void Codex::render() {
                 if (!message.endsWith('.'))
                     body += " · недоступно";
             } else {
-                shownImages.insert(url);
+                shownImages.insert(imageKey(url));
                 if (item.contains("imagePath"))
-                    shownImages.insert(QUrl::fromLocalFile(text(item, "imagePath")));
+                    shownImages.insert(imageKey(QUrl::fromLocalFile(text(item, "imagePath"))));
             }
         } else {
             body = role == "Кодекс" ? CodexLinks::toHtml(message, directory, preview)

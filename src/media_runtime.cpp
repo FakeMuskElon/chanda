@@ -63,7 +63,8 @@ MediaPage *open(QWidget *parent, QString &error) {
         if (auto *plugin = qobject_cast<MediaPlugin *>(loader->instance()))
             return plugin->createPage(parent, extensions());
 #elif defined(Q_OS_MACOS)
-        loader->setFileName(application.filePath("../PlugIns/chanda_media.so"));
+        const auto bundled = application.filePath("../PlugIns/chanda_media.so");
+        loader->setFileName(QFileInfo(bundled).isFile() ? bundled : application.filePath("chanda_media.so"));
 #else
         loader->setFileName(application.filePath("chanda_media.so"));
 #endif

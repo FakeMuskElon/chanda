@@ -24,10 +24,12 @@ struct Theme {
     std::array<const char *, syntaxColorCount> syntax;
 };
 
-const std::array<Theme, 4> &themes();
+using ThemeList = std::array<Theme, 5>;
+const ThemeList &themes();
 const Theme &theme(const QString &id);
 const Theme &themeForBackground(const QColor &background);
 SyntaxColors syntaxColors(const QColor &background);
 QIcon icon(Icon shape);
+QIcon entryIcon(bool folder);
 void apply(const Theme &theme);
 } // namespace Appearance
